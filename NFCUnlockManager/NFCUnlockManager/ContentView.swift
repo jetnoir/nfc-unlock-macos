@@ -171,6 +171,7 @@ struct UserRow: View {
             Image(systemName: user.isActive ? "person.fill.checkmark" : "person.fill.xmark")
                 .foregroundStyle(user.isActive ? Color.green : Color.orange)
                 .frame(width: 20)
+                .help(user.isActive ? "Tag is active — will unlock the screen." : "Tag is suspended — tap Activate to re-enable.")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(user.id).fontWeight(.medium)
@@ -185,10 +186,12 @@ struct UserRow: View {
                 Button("Suspend") { model.suspendUser(user.id) { _ in } }
                     .buttonStyle(.bordered).controlSize(.mini)
                     .foregroundStyle(Color.orange)
+                    .help("Temporarily disable this tag without removing it. Tap Activate to re-enable.")
             } else {
                 Button("Activate") { model.activateUser(user.id) { _ in } }
                     .buttonStyle(.bordered).controlSize(.mini)
                     .foregroundStyle(Color.green)
+                    .help("Re-enable this tag so it can unlock the screen again.")
             }
 
             Button {
@@ -197,19 +200,20 @@ struct UserRow: View {
                 Image(systemName: "checkmark.shield")
             }
             .buttonStyle(.bordered).controlSize(.mini)
-            .help("Tap the tag to verify the stored key matches.")
+            .help("Verify — tap the tag to confirm the stored key matches the one on the physical tag.")
 
             Button { onErase() } label: {
                 Image(systemName: "arrow.counterclockwise.circle")
             }
             .buttonStyle(.bordered).controlSize(.mini)
             .foregroundStyle(Color.orange)
-            .help("Reset tag to factory default (ChangeKey → all-zeros) and remove user.")
+            .help("Reset tag — tap the tag to overwrite its key with all-zeros (factory default) and remove this user. The tag can then be re-programmed.")
 
             Button(role: .destructive) { onRemove() } label: {
                 Image(systemName: "trash")
             }
             .buttonStyle(.bordered).controlSize(.mini)
+            .help("Remove this user from the app. Does not change the physical tag — the key stays programmed on it.")
         }
         .padding(.vertical, 2)
     }
