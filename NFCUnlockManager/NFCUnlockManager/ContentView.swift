@@ -166,56 +166,74 @@ struct UserRow: View {
     let onErase:  () -> Void
     let onAlert:  (Bool, String) -> Void
 
+    @State private var hint = ""
+
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: user.isActive ? "person.fill.checkmark" : "person.fill.xmark")
-                .foregroundStyle(user.isActive ? Color.green : Color.orange)
-                .frame(width: 20)
-                .tooltip(user.isActive ? "Tag is active — will unlock the screen." : "Tag is suspended — tap Activate to re-enable.")
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                Image(systemName: user.isActive ? "person.fill.checkmark" : "person.fill.xmark")
+                    .foregroundStyle(user.isActive ? Color.green : Color.orange)
+                    .frame(width: 20)
+                    .tooltip(user.isActive
+                             ? "Active — this tag will unlock the screen."
+                             : "Suspended — tap Activate to re-enable.",
+                             hint: $hint)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(user.id).fontWeight(.medium)
-                Text(user.uid)
-                    .font(.system(size: 10, design: .monospaced))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(user.id).fontWeight(.medium)
+                    Text(user.uid)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                if user.isActive {
+                    Button("Suspend") { model.suspendUser(user.id) { _ in } }
+                        .buttonStyle(.bordered).controlSize(.mini)
+                        .foregroundStyle(Color.orange)
+                        .tooltip("Temporarily disable this tag. It won't unlock the screen until you Activate it again.", hint: $hint)
+                } else {
+                    Button("Activate") { model.activateUser(user.id) { _ in } }
+                        .buttonStyle(.bordered).controlSize(.mini)
+                        .foregroundStyle(Color.green)
+                        .tooltip("Re-enable this tag so it can unlock the screen again.", hint: $hint)
+                }
+
+                Button {
+                    model.verifyTag(user.id) { ok, msg in onAlert(ok, msg) }
+                } label: {
+                    Image(systemName: "checkmark.shield")
+                }
+                .buttonStyle(.bordered).controlSize(.mini)
+                .tooltip("Verify — tap the tag to confirm its stored key matches what's registered here.", hint: $hint)
+
+                Button { onErase() } label: {
+                    Image(systemName: "arrow.counterclockwise.circle")
+                }
+                .buttonStyle(.bordered).controlSize(.mini)
+                .foregroundStyle(Color.orange)
+                .tooltip("Reset tag — authenticates and rewrites the tag key to all-zeros (factory default), then removes this user.", hint: $hint)
+
+                Button(role: .destructive) { onRemove() } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.bordered).controlSize(.mini)
+                .tooltip("Remove from app only — the physical tag is unchanged and keeps its programmed key.", hint: $hint)
+            }
+
+            // Hint bar — appears below the row when hovering any button
+            if !hint.isEmpty {
+                Text(hint)
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.opacity)
             }
-
-            Spacer()
-
-            if user.isActive {
-                Button("Suspend") { model.suspendUser(user.id) { _ in } }
-                    .buttonStyle(.bordered).controlSize(.mini)
-                    .foregroundStyle(Color.orange)
-                    .tooltip("Temporarily disable this tag without removing it. Tap Activate to re-enable.")
-            } else {
-                Button("Activate") { model.activateUser(user.id) { _ in } }
-                    .buttonStyle(.bordered).controlSize(.mini)
-                    .foregroundStyle(Color.green)
-                    .tooltip("Re-enable this tag so it can unlock the screen again.")
-            }
-
-            Button {
-                model.verifyTag(user.id) { ok, msg in onAlert(ok, msg) }
-            } label: {
-                Image(systemName: "checkmark.shield")
-            }
-            .buttonStyle(.bordered).controlSize(.mini)
-            .tooltip("Verify — tap the tag to confirm the stored key matches the one on the physical tag.")
-
-            Button { onErase() } label: {
-                Image(systemName: "arrow.counterclockwise.circle")
-            }
-            .buttonStyle(.bordered).controlSize(.mini)
-            .foregroundStyle(Color.orange)
-            .tooltip("Reset tag — tap the tag to overwrite its key with all-zeros (factory default) and remove this user. The tag can then be re-programmed.")
-
-            Button(role: .destructive) { onRemove() } label: {
-                Image(systemName: "trash")
-            }
-            .buttonStyle(.bordered).controlSize(.mini)
-            .tooltip("Remove this user from the app. Does not change the physical tag — the key stays programmed on it.")
         }
         .padding(.vertical, 2)
+        .animation(.easeInOut(duration: 0.1), value: hint)
     }
 }
 
@@ -388,40 +406,14 @@ struct LogTab: View {
     }
 }
 
-// MARK: - Tooltip (onHover — works inside MenuBarExtra panels where .tooltip() does not)
-
-private struct TooltipModifier: ViewModifier {
-    let text: String
-    @State private var hovered = false
-
-    func body(content: Content) -> some View {
-        content
-            .onHover { hovered = $0 }
-            .overlay(alignment: .top) {
-                if hovered {
-                    Text(text)
-                        .font(.system(size: 11))
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(Color(nsColor: .windowBackgroundColor))
-                                .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
-                        )
-                        .frame(maxWidth: 220)
-                        .offset(y: -36)
-                        .zIndex(999)
-                        .allowsHitTesting(false)
-                }
-            }
-    }
-}
+// MARK: - Hover hint
+// Overlays clip to the tiny button frame so we can't use floating bubbles.
+// Instead each button sets a @Binding<String> on hover; the row renders
+// it as a full-width caption below itself — always readable, never clipped.
 
 extension View {
-    func tooltip(_ text: String) -> some View {
-        modifier(TooltipModifier(text: text))
+    func tooltip(_ text: String, hint: Binding<String>) -> some View {
+        self.onHover { inside in hint.wrappedValue = inside ? text : "" }
     }
 }
 
