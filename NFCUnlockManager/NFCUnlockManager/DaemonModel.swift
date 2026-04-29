@@ -172,6 +172,13 @@ class DaemonModel: ObservableObject {
         }
     }
 
+    func eraseTag(_ username: String, completion: @escaping (Bool, String) -> Void) {
+        runPrivileged("\(daemonPath) --erase-tag \(username)") { ok in
+            completion(ok, ok ? "Tag reset to factory default. User removed." :
+                              "Erase failed — ensure the tag is on the reader and try again.")
+        }
+    }
+
     func generateKey() -> String {
         var bytes = Data(count: 16)
         _ = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }

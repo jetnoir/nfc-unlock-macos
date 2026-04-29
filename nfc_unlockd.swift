@@ -526,20 +526,33 @@ class NFCMonitor {
         return Data(response[0..<Int(responseLen)])
     }
 
+    // MARK: Auth mode
+
+    enum AuthMode {
+        case unlock      // Normal path: write token → dismiss screensaver/login window
+        case verifyOnly  // Dry-run: mutual auth only, no token written
+        case eraseTag    // ChangeKey back to factory all-zeros, then remove user record
+    }
+
     // MARK: Verify-only (dry-run EV2 auth, no token write)
 
     func verifyTagOnly(readerName: String, username: String) throws {
-        // Connection already open — just run auth without writing token
-        try authenticateAndUnlock(username: username, uid: "verify", writeToken: false)
+        try authenticateAndUnlock(username: username, uid: "verify", mode: .verifyOnly)
+    }
+
+    // MARK: Erase tag (ChangeKey → all-zeros, remove user record)
+
+    func eraseTagForUser(readerName: String, username: String) throws {
+        try authenticateAndUnlock(username: username, uid: "erase", mode: .eraseTag)
     }
 
     // MARK: EV2 mutual authentication
 
     private func authenticateAndUnlock(username: String, uid: String) throws {
-        try authenticateAndUnlock(username: username, uid: uid, writeToken: true)
+        try authenticateAndUnlock(username: username, uid: uid, mode: .unlock)
     }
 
-    private func authenticateAndUnlock(username: String, uid: String, writeToken: Bool) throws {
+    private func authenticateAndUnlock(username: String, uid: String, mode: AuthMode) throws {
         guard let key = try KeychainManager.shared.getMasterKey(for: username) else {
             print("ERROR: Master key for \(username) not found.")
             return
@@ -677,19 +690,119 @@ class NFCMonitor {
         // ── Success ───────────────────────────────────────────────────────────
         print("Auth succeeded — user=\(username) uid=\(uid) ti=\(ti.hex())")
 
-        guard writeToken else { return } // verify-only path stops here
+        switch mode {
+        case .verifyOnly:
+            return  // no side effects
 
-        let statePath = "/var/run/nfc_unlock.state"
-        let token = "\(Date().timeIntervalSince1970)\n\(username)\n"
-        try token.write(toFile: statePath, atomically: true, encoding: .utf8)
-        chmod(statePath, 0600)
-        resetFailures(uid: uid)
-        print("NFCUnlockDaemon: Token written.")
+        case .eraseTag:
+            try changeKeyToFactory(sesAuthENCKey: sesAuthENCKey,
+                                   sesAuthMACKey: sesAuthMACKey,
+                                   ti: ti)
+            // Remove the user record so the daemon no longer tries to unlock with this tag
+            UserManager.shared.removeUser(username: username)
+            print("NFCUnlockDaemon: Tag erased and user [\(username)] removed.")
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
-        process.arguments = ["-u", "-t", "1"]
-        try process.run()
+        case .unlock:
+            let statePath = "/var/run/nfc_unlock.state"
+            let token = "\(Date().timeIntervalSince1970)\n\(username)\n"
+            try token.write(toFile: statePath, atomically: true, encoding: .utf8)
+            chmod(statePath, 0600)
+            resetFailures(uid: uid)
+            print("NFCUnlockDaemon: Token written.")
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+            process.arguments = ["-u", "-t", "1"]
+            try process.run()
+        }
+    }
+
+    // MARK: ChangeKey (same-key, factory reset to all-zeros)
+    //
+    // Called after successful EV2 auth; resets NTAG 424 DNA application key 0
+    // back to the factory-default AES-128 all-zeros key.
+    //
+    // AN12196 §9.3.6 — same-key change (k_authenticated == k_target):
+    //   PlainData = NewKey(16) || KeyVersion(1) || CRC32_JAMCRC(NewKey)(4)   [21 bytes]
+    //   EncData   = E(SesAuthENCKey, IV_cmdctr, ISO-padded PlainData)          [32 bytes]
+    //   MAC_input = 0xC4 || CmdCtr_LE(2) || TI(4) || KeyNo(1) || EncData
+    //   MAC       = CMAC(SesAuthMACKey, MAC_input), truncated to odd bytes     [8 bytes]
+    //   APDU data = KeyNo(1) || EncData(32) || MAC(8)                          [41 bytes]
+
+    private func changeKeyToFactory(sesAuthENCKey: Data,
+                                    sesAuthMACKey: Data,
+                                    ti: Data) throws {
+        let newKey      = Data(repeating: 0, count: 16)   // all-zeros = factory default
+        let keyNo: UInt8    = 0x00
+        let keyVersion: UInt8 = 0x00
+        let cmdCounter  = 0
+
+        // ── Plain data ──────────────────────────────────────────────────────
+        var plainData = newKey
+        plainData.append(keyVersion)
+        plainData.append(crc32JAMCRC(newKey))     // 4-byte JAMCRC little-endian
+        // 21 bytes total → ISO 7816-4 padding to 32 bytes
+
+        // ── Encryption IV (AN12196 §7.5.1): E_ECB(SesAuthENCKey, 0xA55A||TI||CtrLE||0x00*8)
+        var ivInput = Data([0xA5, 0x5A])
+        ivInput.append(ti)
+        ivInput.append(UInt8(cmdCounter & 0xFF))
+        ivInput.append(UInt8((cmdCounter >> 8) & 0xFF))
+        ivInput.append(Data(repeating: 0, count: 8))  // pad to 16 bytes
+        let encIV = AESCrypto.encrypt(key: sesAuthENCKey, data: ivInput, mode: .ecb)
+
+        // ── Encrypt with ISO 7816-4 padding ─────────────────────────────────
+        var paddedPlain = plainData
+        paddedPlain.append(0x80)
+        while paddedPlain.count % 16 != 0 { paddedPlain.append(0x00) }
+        let encData = AESCrypto.encrypt(key: sesAuthENCKey, data: paddedPlain, mode: .cbc(iv: encIV))
+
+        // ── Truncated CMAC (odd-indexed bytes of full 16-byte CMAC) ─────────
+        var macInput = Data([0xC4])                          // INS
+        macInput.append(UInt8(cmdCounter & 0xFF))
+        macInput.append(UInt8((cmdCounter >> 8) & 0xFF))
+        macInput.append(ti)
+        macInput.append(Data([keyNo]))
+        macInput.append(encData)
+        let fullMAC = AESCMAC.cmac(key: sesAuthMACKey, message: macInput)
+        let truncMAC = Data([1,3,5,7,9,11,13,15].map { fullMAC[$0] })
+
+        // ── APDU: 90 C4 00 00 [len] KeyNo EncData MAC 00 ────────────────────
+        var cmdData = Data([keyNo])
+        cmdData.append(encData)
+        cmdData.append(truncMAC)
+
+        var apdu: [UInt8] = [0x90, 0xC4, 0x00, 0x00, UInt8(cmdData.count)]
+        apdu.append(contentsOf: cmdData)
+        apdu.append(0x00)
+
+        print("NFCUnlockDaemon: Sending ChangeKey (factory reset)...")
+        guard let resp = sendRawAPDU(apdu: apdu), resp.count >= 2 else {
+            throw NSError(domain: "NFCUnlock", code: -1,
+                          userInfo: [NSLocalizedDescriptionKey: "ChangeKey — no response from tag"])
+        }
+        let sw = (UInt16(resp[resp.count - 2]) << 8) | UInt16(resp[resp.count - 1])
+        guard sw == 0x9100 else {
+            throw NSError(domain: "NFCUnlock", code: -2,
+                          userInfo: [NSLocalizedDescriptionKey:
+                              "ChangeKey failed SW=\(String(format: "%04X", sw))"])
+        }
+        print("NFCUnlockDaemon: ChangeKey OK — tag key reset to factory default.")
+    }
+
+    // MARK: CRC32 JAMCRC (DESFire / NTAG 424 DNA variant — no final XOR)
+
+    private func crc32JAMCRC(_ data: Data) -> Data {
+        let poly: UInt32 = 0xEDB88320
+        var crc: UInt32  = 0xFFFFFFFF
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ poly : crc >> 1
+            }
+        }
+        // JAMCRC: omit the final 0xFFFFFFFF XOR that standard CRC32 applies
+        return Data([UInt8(crc & 0xFF), UInt8((crc >> 8) & 0xFF),
+                     UInt8((crc >> 16) & 0xFF), UInt8((crc >> 24) & 0xFF)])
     }
 }
 
@@ -812,6 +925,56 @@ if args.contains("--add-user") {
         exit(2)
     }
 
+} else if args.contains("--erase-tag") {
+    // Factory-reset the NTAG 424 DNA: authenticate with the stored key then send
+    // ChangeKey (INS=0xC4) to overwrite key 0 with all-zeros.  The user record
+    // and key file are removed from the daemon config on success.
+    //
+    // Use this to safely decommission a tag, or to recover a tag whose programmed
+    // key you have stored but no longer want registered.
+    guard let index = args.firstIndex(of: "--erase-tag"), index + 1 < args.count else {
+        print("Usage: nfc_unlockd --erase-tag <username>")
+        exit(1)
+    }
+    let username = args[index + 1]
+
+    guard (try? KeychainManager.shared.getMasterKey(for: username)) != nil else {
+        print("Error: No key found for \(username). Cannot authenticate to erase.")
+        exit(1)
+    }
+
+    guard pcsc_auth_ctx_open() == 0 else {
+        print("Error: Could not open PC/SC context.")
+        exit(1)
+    }
+    defer { pcsc_auth_ctx_close() }
+
+    print("Waiting for tag — tap the NTAG 424 DNA tag for user [\(username)]...")
+    var readerBuf = [CChar](repeating: 0, count: 512)
+    let waitResult = readerBuf.withUnsafeMutableBufferPointer { buf in
+        pcsc_auth_wait_for_card(buf.baseAddress!, Int32(buf.count))
+    }
+    guard waitResult == 0 else { print("Error: No tag detected."); exit(1) }
+    let readerName = String(cString: readerBuf)
+
+    guard pcsc_auth_open(readerName) == 0 else {
+        print("Error: Could not connect to tag.")
+        exit(1)
+    }
+    defer { pcsc_auth_close() }
+
+    let monitor = NFCMonitor()
+    do {
+        try monitor.eraseTagForUser(readerName: readerName, username: username)
+        print("Tag erased successfully. Key reset to all-zeros (factory default).")
+        print("User [\(username)] has been removed from the daemon config.")
+        print("The tag can now be re-programmed with a new key.")
+        exit(0)
+    } catch {
+        print("Error: Erase failed — \(error.localizedDescription)")
+        exit(2)
+    }
+
 } else if args.contains("--generate-key") {
     // Generate a cryptographically random 16-byte AES key and print it as hex.
     // Use this key with --add-user, then program the same key onto the tag
@@ -852,6 +1015,7 @@ if args.contains("--add-user") {
       nfc_unlockd --suspend-user <user>    Temporarily disable a user's tag
       nfc_unlockd --activate-user <user>   Re-enable a suspended tag
       nfc_unlockd --verify-tag <user>      Dry-run EV2 auth (no token written)
+      nfc_unlockd --erase-tag <user>       ChangeKey to all-zeros, remove user record
       nfc_unlockd --generate-key           Print a random AES-128 key as 32 hex chars
       nfc_unlockd --help                   Show this help
 

@@ -87,6 +87,7 @@ struct UsersTab: View {
     @ObservedObject var model: DaemonModel
     @State private var showAdd        = false
     @State private var confirmRemove: NFCUser? = nil
+    @State private var confirmErase:  NFCUser? = nil
     @State private var alertMsg: String? = nil
     @State private var alertOK  = true
 
@@ -110,6 +111,7 @@ struct UsersTab: View {
                 List(model.status.users) { user in
                     UserRow(user: user, model: model,
                             onRemove: { confirmRemove = user },
+                            onErase:  { confirmErase  = user },
                             onAlert:  { ok, msg in alertOK = ok; alertMsg = msg })
                 }
                 .listStyle(.inset)
@@ -129,6 +131,24 @@ struct UsersTab: View {
         } message: {
             Text("This deletes the key and deregisters the tag.")
         }
+        .alert("Reset tag to factory default?",
+               isPresented: Binding(get: { confirmErase != nil },
+                                    set: { if !$0 { confirmErase = nil } })) {
+            Button("Reset Tag", role: .destructive) {
+                if let u = confirmErase {
+                    model.eraseTag(u.id) { ok, msg in
+                        alertOK = ok
+                        alertMsg = ok ? "Tag reset to factory default. User removed." : msg
+                    }
+                }
+                confirmErase = nil
+            }
+            Button("Cancel", role: .cancel) { confirmErase = nil }
+        } message: {
+            if let u = confirmErase {
+                Text("Tap the tag for \"\(u.id)\" when prompted.\n\nThis will authenticate with the stored key and reset the NTAG 424 DNA to all-zeros — the physical tag will return to factory state and the user record will be removed.")
+            }
+        }
         .alert(alertOK ? "Success" : "Failed",
                isPresented: Binding(get: { alertMsg != nil },
                                     set: { if !$0 { alertMsg = nil } })) {
@@ -143,6 +163,7 @@ struct UserRow: View {
     let user: NFCUser
     @ObservedObject var model: DaemonModel
     let onRemove: () -> Void
+    let onErase:  () -> Void
     let onAlert:  (Bool, String) -> Void
 
     var body: some View {
@@ -177,6 +198,13 @@ struct UserRow: View {
             }
             .buttonStyle(.bordered).controlSize(.mini)
             .help("Tap the tag to verify the stored key matches.")
+
+            Button { onErase() } label: {
+                Image(systemName: "arrow.counterclockwise.circle")
+            }
+            .buttonStyle(.bordered).controlSize(.mini)
+            .foregroundStyle(Color.orange)
+            .help("Reset tag to factory default (ChangeKey → all-zeros) and remove user.")
 
             Button(role: .destructive) { onRemove() } label: {
                 Image(systemName: "trash")
