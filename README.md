@@ -4,9 +4,9 @@ This solution provides a native background service enabling cryptographic unlock
 
 ## Cryptographic Key Configuration
 
-To store the AES-128 pre-shared key into the macOS Keychain:
+To register a user and store the AES-128 pre-shared key into the macOS System Keychain:
 ```bash
-./nfc_unlockd --setup-key [32-character-hex-key]
+sudo ./nfc_unlockd --add-user <username> <uid_hex> <key_hex>
 ```
 
 ## Compilation and Codesigning

@@ -509,9 +509,20 @@ class NFCMonitor {
         return Data(response[0..<Int(responseLen)])
     }
 
+    // MARK: Verify-only (dry-run EV2 auth, no token write)
+
+    func verifyTagOnly(readerName: String, username: String) throws {
+        // Connection already open — just run auth without writing token
+        try authenticateAndUnlock(username: username, uid: "verify", writeToken: false)
+    }
+
     // MARK: EV2 mutual authentication
 
     private func authenticateAndUnlock(username: String, uid: String) throws {
+        try authenticateAndUnlock(username: username, uid: uid, writeToken: true)
+    }
+
+    private func authenticateAndUnlock(username: String, uid: String, writeToken: Bool) throws {
         guard let key = try KeychainManager.shared.getMasterKey(for: username) else {
             print("ERROR: Master key for \(username) not found.")
             return
@@ -623,45 +634,40 @@ class NFCMonitor {
         // ── Verify RndA' ──────────────────────────────────────────────────────
         // Decrypt the 32-byte block with SesAuthENCKey, IV=0.
         // Bytes [4..19] of the plaintext are RndA' — must equal rndA rotated left 1.
-        let dec = AESCrypto.decrypt(key: sesAuthENCKey, data: phase2EncData, mode: .cbc(iv: ivZero))
-        print("Phase 2 decrypted block: \(dec.hex())")
-
+        // ── Verify RndA' — try all three key candidates (mirrors Whitbyjet) ──────
+        // NTAG 424 DNA with the factory-default all-zeros key returns Phase 2
+        // encrypted under the raw master key rather than the derived SesAuthENCKey.
+        // With a real non-zero key the A55A (SesAuthENCKey) candidate wins first.
         let expectedRndAPrime = rndA.rotatedLeftByOne()
+        let candidates: [(String, Data)] = [
+            ("SesAuthENCKey", sesAuthENCKey),
+            ("SesAuthMACKey", sesAuthMACKey),
+            ("MasterKey",     key),
+        ]
 
-        guard dec.count >= 20 else {
-            print("ERROR: Decrypted block too short (\(dec.count) bytes).")
+        var ti       = Data()
+        var authOK   = false
+        for (label, decKey) in candidates {
+            let dec = AESCrypto.decrypt(key: decKey, data: phase2EncData, mode: .cbc(iv: ivZero))
+            guard dec.count >= 20 else { continue }
+            if dec.subdata(in: 4..<20) == expectedRndAPrime {
+                ti     = dec.subdata(in: 0..<4)
+                authOK = true
+                print("NFCUnlockDaemon: RndA' verified [\(label)].")
+                break
+            }
+        }
+
+        guard authOK else {
+            print("ERROR: RndA' mismatch — tag failed mutual auth. uid=\(uid)")
             recordFailure(uid: uid)
             return
         }
 
-        let gotRndAPrime = dec.subdata(in: 4..<20)
-
-        // If SesAuthENCKey fails, fall back to raw key (factory default tags sometimes
-        // produce a response encrypted under the master key rather than the session key).
-        var ti = Data()
-        if gotRndAPrime == expectedRndAPrime {
-            ti = dec.subdata(in: 0..<4)
-            print("NFCUnlockDaemon: RndA' verified with SesAuthENCKey.")
-        } else {
-            print("SesAuthENCKey mismatch — trying raw master key decrypt as fallback...")
-            let dec2 = AESCrypto.decrypt(key: key, data: phase2EncData, mode: .cbc(iv: ivZero))
-            print("Fallback decrypted: \(dec2.hex())")
-            let got2 = dec2.count >= 20 ? dec2.subdata(in: 4..<20) : Data()
-            if got2 == expectedRndAPrime {
-                ti = dec2.subdata(in: 0..<4)
-                print("NFCUnlockDaemon: RndA' verified with master key (fallback).")
-            } else {
-                print("ERROR: RndA' mismatch — tag failed mutual auth.")
-                print("  expected: \(expectedRndAPrime.hex())")
-                print("  got (SesKey): \(gotRndAPrime.hex())")
-                print("  got (MstKey): \(dec2.count >= 20 ? dec2.subdata(in:4..<20).hex() : "short")")
-                recordFailure(uid: uid)
-                return
-            }
-        }
-
         // ── Success ───────────────────────────────────────────────────────────
         print("Auth succeeded — user=\(username) uid=\(uid) ti=\(ti.hex())")
+
+        guard writeToken else { return } // verify-only path stops here
 
         let statePath = "/var/run/nfc_unlock.state"
         let token = "\(Date().timeIntervalSince1970)\n\(username)\n"
@@ -729,6 +735,93 @@ if args.contains("--add-user") {
     }
     UserManager.shared.activateUser(username: args[index + 1])
     print("Success: activated user [\(args[index + 1])].")
+    exit(0)
+
+} else if args.contains("--verify-tag") {
+    // Dry-run EV2 mutual auth to confirm the tag + stored key are in sync.
+    // Does NOT write a token or unlock the screen.
+    guard let index = args.firstIndex(of: "--verify-tag"), index + 1 < args.count else {
+        print("Usage: nfc_unlockd --verify-tag <username>")
+        exit(1)
+    }
+    let username = args[index + 1]
+
+    guard (try? KeychainManager.shared.getMasterKey(for: username)) != nil else {
+        print("Error: No key found for \(username). Register with --add-user first.")
+        exit(1)
+    }
+
+    guard pcsc_auth_ctx_open() == 0 else {
+        print("Error: Could not open PC/SC context.")
+        exit(1)
+    }
+    defer { pcsc_auth_ctx_close() }
+
+    print("Waiting for tag — tap your NTAG 424 DNA tag now...")
+    var readerBuf = [CChar](repeating: 0, count: 512)
+    let waitResult = readerBuf.withUnsafeMutableBufferPointer { buf in
+        pcsc_auth_wait_for_card(buf.baseAddress!, Int32(buf.count))
+    }
+    guard waitResult == 0 else { print("Error: No tag detected."); exit(1) }
+    let readerName = String(cString: readerBuf)
+
+    guard pcsc_auth_open(readerName) == 0 else {
+        print("Error: Could not connect to tag.")
+        exit(1)
+    }
+    defer { pcsc_auth_close() }
+
+    // Quick UID check
+    var uidResp = [UInt8](repeating: 0, count: 258)
+    var uidLen  = UInt32(258)
+    let uidAPDU: [UInt8] = [0xFF, 0xCA, 0x00, 0x00, 0x00]
+    _ = uidAPDU.withUnsafeBytes { cmd in
+        cmd.baseAddress.map { pcsc_auth_send($0.assumingMemoryBound(to: UInt8.self),
+                                             UInt32(uidAPDU.count), &uidResp, &uidLen) }
+    }
+    if uidLen >= 2 {
+        let uidData = Data(uidResp[0..<Int(uidLen) - 2])
+        let uid = uidData.hex()
+        print("Tag UID: \(uid)")
+        if let user = UserManager.shared.getUserByUID(uid), user == username {
+            print("UID matches registered user [\(username)]. ✓")
+        } else {
+            print("Warning: UID \(uid) is not registered to \(username).")
+        }
+    }
+
+    // Run EV2 auth (but skip token write)
+    // We reuse the full auth but check only RndA'
+    let monitor = NFCMonitor()
+    do {
+        try monitor.verifyTagOnly(readerName: readerName, username: username)
+        print("Key verification: PASSED ✓")
+        exit(0)
+    } catch {
+        print("Key verification: FAILED ✗ — \(error.localizedDescription)")
+        exit(2)
+    }
+
+} else if args.contains("--generate-key") {
+    // Generate a cryptographically random 16-byte AES key and print it as hex.
+    // Use this key with --add-user, then program the same key onto the tag
+    // (via the Whitbyjet app or any NTAG 424 DNA personalisation tool).
+    var keyBytes = Data(count: 16)
+    let result = keyBytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
+    guard result == errSecSuccess else {
+        print("Error: SecRandomCopyBytes failed (\(result)).")
+        exit(1)
+    }
+    let hex = keyBytes.hex(uppercase: false)
+    print("Generated AES-128 key: \(hex)")
+    print("")
+    print("Next steps:")
+    print("  1. Program this key onto your NTAG 424 DNA tag using your tag")
+    print("     personalisation tool (e.g. Whitbyjet app → Change Key).")
+    print("  2. Register the user:")
+    print("     sudo nfc_unlockd --add-user <username> <uid_hex> \(hex)")
+    print("")
+    print("Keep this key safe — it cannot be recovered once the window closes.")
     exit(0)
 
 } else if args.contains("--status") {

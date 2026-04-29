@@ -1,0 +1,228 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B839B925897D413480687004 /* NFCUnlockManagerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 672A29A942934FBCBBA63783 /* NFCUnlockManagerApp.swift */; };
+		62380727DD74489BA24E805C /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28B3D96A8DD843308042D104 /* ContentView.swift */; };
+		06A358BEAA7D4C778B5DC0FD /* DaemonModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D1D9B1D871D4D879B118FB7 /* DaemonModel.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		672A29A942934FBCBBA63783 /* NFCUnlockManagerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NFCUnlockManagerApp.swift; sourceTree = "<group>"; };
+		28B3D96A8DD843308042D104 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		7D1D9B1D871D4D879B118FB7 /* DaemonModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonModel.swift; sourceTree = "<group>"; };
+		5A5B349958F54954B68C9813 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		8263BE3721F6402EA8E950AA /* NFCUnlockManager.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NFCUnlockManager.entitlements; sourceTree = "<group>"; };
+		ED9729CE92CD445EBC346BD9 /* NFCUnlockManager.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NFCUnlockManager.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		46BE0E56177748BEB635F05F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		90239A6135B847CE8B286251 = {
+			isa = PBXGroup;
+			children = (
+				BC05F6CF948A44F7A9184929 /* NFCUnlockManager */,
+				FFC55C4865B14609AB62CBA7 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		BC05F6CF948A44F7A9184929 /* NFCUnlockManager */ = {
+			isa = PBXGroup;
+			children = (
+				672A29A942934FBCBBA63783 /* NFCUnlockManagerApp.swift */,
+				28B3D96A8DD843308042D104 /* ContentView.swift */,
+				7D1D9B1D871D4D879B118FB7 /* DaemonModel.swift */,
+				5A5B349958F54954B68C9813 /* Info.plist */,
+				8263BE3721F6402EA8E950AA /* NFCUnlockManager.entitlements */,
+			);
+			path = NFCUnlockManager;
+			sourceTree = "<group>";
+		};
+		FFC55C4865B14609AB62CBA7 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				ED9729CE92CD445EBC346BD9 /* NFCUnlockManager.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		E12AC7E7070645CDBAEC45DC /* NFCUnlockManager */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FEF3EFB8319049789E21E6CE /* Build configuration list for PBXNativeTarget "NFCUnlockManager" */;
+			buildPhases = (
+				7C259BB899DC4676972B7FB5 /* Sources */,
+				46BE0E56177748BEB635F05F /* Frameworks */,
+				5A8BBE6149F643D6ABB3E60A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NFCUnlockManager;
+			productName = NFCUnlockManager;
+			productReference = ED9729CE92CD445EBC346BD9 /* NFCUnlockManager.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E276C563A952406BA81DE5F3 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+			};
+			buildConfigurationList = FAECB31500D24DAF86A15C68 /* Build configuration list for PBXProject "NFCUnlockManager" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 90239A6135B847CE8B286251;
+			productRefGroup = FFC55C4865B14609AB62CBA7 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E12AC7E7070645CDBAEC45DC /* NFCUnlockManager */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		5A8BBE6149F643D6ABB3E60A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		7C259BB899DC4676972B7FB5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B839B925897D413480687004 /* NFCUnlockManagerApp.swift in Sources */,
+				62380727DD74489BA24E805C /* ContentView.swift in Sources */,
+				06A358BEAA7D4C778B5DC0FD /* DaemonModel.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		7C6200F7F08240E880D7F2BB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		4CF9F036E5EA4B6599F60581 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		07BBBE8CF928467689506FB8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = NFCUnlockManager/NFCUnlockManager.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				INFOPLIST_FILE = NFCUnlockManager/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.antigravity.NFCUnlockManager;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		46A6F45A0362466DA910238F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = NFCUnlockManager/NFCUnlockManager.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				INFOPLIST_FILE = NFCUnlockManager/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.antigravity.NFCUnlockManager;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		FAECB31500D24DAF86A15C68 /* Build configuration list for PBXProject "NFCUnlockManager" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7C6200F7F08240E880D7F2BB /* Debug */,
+				4CF9F036E5EA4B6599F60581 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FEF3EFB8319049789E21E6CE /* Build configuration list for PBXNativeTarget "NFCUnlockManager" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				07BBBE8CF928467689506FB8 /* Debug */,
+				46A6F45A0362466DA910238F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = E276C563A952406BA81DE5F3 /* Project object */;
+}
