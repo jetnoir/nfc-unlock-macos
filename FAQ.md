@@ -215,5 +215,36 @@ key to pass the challenge-response.
 
 ---
 
+---
+
+## Roadmap / Known Limitations
+
+### Why do I still have to press Enter? Can it unlock completely hands-free?
+
+Not yet — but it's on the roadmap.
+
+The correct way to achieve fully automatic unlock (tap → screen dismisses, no
+keypress) is to implement a **CryptoTokenKit (CTK) Token Extension**. This is
+Apple's native framework for registering hardware authenticators. With a CTK
+extension, macOS would treat the NFC tag exactly like a built-in hardware security
+key — the lock screen would accept the tap and dismiss itself with no user
+interaction at all.
+
+The reason it isn't implemented yet:
+
+- CTK Token Extensions require a special Apple-granted entitlement
+  (`com.apple.token`) that is not available via ad-hoc code signing. A distribution
+  certificate from Apple's developer programme is needed before this can ship.
+- The implementation is substantial — a full macOS App Extension with
+  `TKTokenDriver`, `TKTokenSession`, and `TKToken` classes — roughly equivalent in
+  complexity to the rest of this project combined.
+
+**In the meantime**, the tap → Enter sequence works reliably. The 5-second token
+window is generous and the UX is already a significant improvement over typing a
+password. The Enter press will go away in a future version once the CTK extension
+is built and properly signed.
+
+---
+
 *Copyright © 2026 Stuart Thomas. All rights reserved.*
 *Protected under the Copyright, Designs and Patents Act 1988 (CDPA).*
