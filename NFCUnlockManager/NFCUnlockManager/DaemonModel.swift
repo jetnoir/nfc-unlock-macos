@@ -57,9 +57,10 @@ class DaemonModel: ObservableObject {
     }
 
     private func isDaemonRunning() -> Bool {
-        let (out, _) = shell("launchctl list \(labelName) 2>/dev/null")
-        return out.contains(labelName) && !out.contains("\"PID\" = ")
-            || out.contains("\"PID\" =") // any PID entry means it's alive
+        // launchctl list only sees user-domain services; system daemons need a
+        // different check. pgrep is reliable and requires no privileges.
+        let (_, status) = shell("pgrep -x nfc_unlockd > /dev/null 2>&1")
+        return status == 0
     }
 
     private func readReaders() -> [String] {
