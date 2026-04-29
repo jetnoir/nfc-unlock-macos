@@ -2,16 +2,30 @@
 //  nfc_unlockd.swift
 //  Secure background service for unlocking macOS with NTAG 424 DNA
 //
+//  Card detection and all APDUs go via raw PC/SC (SCardGetStatusChange /
+//  SCardTransmit).  CryptoTokenKit is NOT used for the auth path —
+//  it caused silent card-event drops that made the daemon appear dead.
+//
+//  C bridge: pcsc_auth_ctx_open / pcsc_auth_wait_for_card /
+//            pcsc_auth_open / pcsc_auth_send / pcsc_auth_close /
+//            pcsc_auth_ctx_close  — declared via -import-objc-header pcsc_auth.h
+//
 //  Copyright 2026 Stuart Thomas. All rights reserved.
 //  Protected under the Copyright, Designs and Patents Act 1988 (CDPA).
-//  Unauthorised copying, modification, distribution, or use of this
-//  software, via any medium, is strictly prohibited.
 //
 
 import Foundation
-import CryptoTokenKit
+import CryptoTokenKit   // kept only for --status reader listing
 import Security
 import CommonCrypto
+
+// Override print to flush stdout immediately for daemon logging
+func print(_ items: Any..., separator: String = " ", terminator: String = "\n") {
+    let output = items.map { "\($0)" }.joined(separator: separator)
+    Swift.print(output, terminator: terminator)
+    fflush(nil)
+}
+
 
 // MARK: - AES-CMAC (OMAC1) per NIST SP 800-38B
 class AESCMAC {
@@ -93,7 +107,7 @@ class AESCMAC {
         return result
     }
 
-    private static func aesEncryptBlock(key: Data, block: Data) -> Data {
+    static func aesEncryptBlock(key: Data, block: Data) -> Data {
         var ciphertext = [UInt8](repeating: 0, count: kCCBlockSizeAES128)
         var length = Int(0)
 
@@ -247,53 +261,59 @@ extension Data {
     }
 }
 
-// MARK: - Keychain Manager
+// MARK: - Key Store (root-owned files under /etc/nfc_keys/)
+// The macOS Keychain is unreliable for root LaunchDaemons (may be locked at boot).
+// Keys are stored as raw 16-byte files, mode 0600, owned by root.
 class KeychainManager {
     static let shared = KeychainManager()
-    private let service = "com.antigravity.nfc_unlock"
+    private let keysDir = "/etc/nfc_keys"
 
-    private init() {}
+    private init() {
+        var isDir: ObjCBool = false
+        if !FileManager.default.fileExists(atPath: keysDir, isDirectory: &isDir) {
+            try? FileManager.default.createDirectory(atPath: keysDir,
+                                                     withIntermediateDirectories: true)
+            chmod(keysDir, 0o700)
+        }
+    }
+
+    private func keyPath(for username: String) -> String {
+        let safe = username
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+        return "\(keysDir)/\(safe).key"
+    }
 
     func saveMasterKey(_ key: Data, for username: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: username,
-            kSecValueData as String: key,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        ]
-        SecItemDelete(query as CFDictionary)
-        let status = SecItemAdd(query as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw NSError(domain: "KeychainError", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Failed to store key for user \(username)."])
+        let path = keyPath(for: username)
+        print("KeyStore: Writing key for \(username) to \(path)")
+        guard key.count == 16 else {
+            throw NSError(domain: "KeyStoreError", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Key must be 16 bytes"])
         }
+        try key.write(to: URL(fileURLWithPath: path), options: .atomic)
+        chmod(path, 0o600)
+        print("KeyStore: Key saved.")
     }
 
     func getMasterKey(for username: String) throws -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: username,
-            kSecReturnData as String: true
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else {
-            throw NSError(domain: "KeychainError", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Failed to retrieve key for user \(username)."])
+        let path = keyPath(for: username)
+        guard FileManager.default.fileExists(atPath: path) else {
+            print("KeyStore: Key file not found for \(username) at \(path).")
+            return nil
         }
-        return result as? Data
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        guard data.count == 16 else {
+            print("KeyStore: Key file for \(username) has wrong length (\(data.count) bytes).")
+            return nil
+        }
+        return data
     }
 
     func deleteMasterKey(for username: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: username
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw NSError(domain: "KeychainError", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Failed to erase key for user \(username)."])
+        let path = keyPath(for: username)
+        if FileManager.default.fileExists(atPath: path) {
+            try FileManager.default.removeItem(atPath: path)
         }
     }
 }
@@ -309,9 +329,7 @@ class UserManager {
     private let configPath = "/etc/nfc_users.json"
     var users: [String: UserConfig] = [:]
 
-    private init() {
-        load()
-    }
+    private init() { load() }
 
     func load() {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: configPath)) else { return }
@@ -355,181 +373,302 @@ class UserManager {
     }
 }
 
-// MARK: - NFC Monitor & Authentication
+// MARK: - NFC Monitor (pure PC/SC, no CryptoTokenKit on the hot path)
 class NFCMonitor {
-    var slotManager: TKSmartCardSlotManager?
-    var observation: NSKeyValueObservation?
+    private let queue = DispatchQueue(label: "com.antigravity.nfc_monitor")
+
+    // Rate limiting
+    private var failureLedger: [String: (count: Int, since: Date)] = [:]
+    private let failureLock = NSLock()
+    private let maxFailures    = 5
+    private let lockoutSeconds: TimeInterval = 300
+
+    private func recordFailure(uid: String) {
+        failureLock.lock(); defer { failureLock.unlock() }
+        if let e = failureLedger[uid], Date().timeIntervalSince(e.since) < lockoutSeconds {
+            failureLedger[uid] = (count: e.count + 1, since: e.since)
+        } else {
+            failureLedger[uid] = (count: 1, since: Date())
+        }
+    }
+
+    private func resetFailures(uid: String) {
+        failureLock.lock(); defer { failureLock.unlock() }
+        failureLedger.removeValue(forKey: uid)
+    }
+
+    private func isRateLimited(uid: String) -> Bool {
+        failureLock.lock(); defer { failureLock.unlock() }
+        guard let e = failureLedger[uid] else { return false }
+        return e.count >= maxFailures && Date().timeIntervalSince(e.since) < lockoutSeconds
+    }
+
+    // MARK: Start
 
     func start() {
-        guard let manager = TKSmartCardSlotManager.default else {
-            print("ERROR: Unable to access TKSmartCardSlotManager.")
-            return
+        let rv = pcsc_auth_ctx_open()
+        guard rv == 0 else {
+            print("ERROR: Failed to establish PC/SC context (rv=\(rv)).")
+            exit(1)
         }
-        self.slotManager = manager
-        print("NFCUnlockDaemon: Polling for smartcard readers...")
-        pollSlots()
+        print("NFCUnlockDaemon: PC/SC context established. Waiting for tags...")
+        pollLoop()
     }
 
-    private func pollSlots() {
-        guard let manager = slotManager else { return }
-        let names = manager.slotNames
+    // MARK: Poll loop
 
-        if names.isEmpty {
-            DispatchQueue.global().asyncAfter(deadline: .now() + 2.0) {
-                self.pollSlots()
+    private func pollLoop() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+
+            var readerBuf = [CChar](repeating: 0, count: 512)
+            let r = readerBuf.withUnsafeMutableBufferPointer { buf in
+                pcsc_auth_wait_for_card(buf.baseAddress!, Int32(buf.count))
             }
-            return
-        }
 
-        let slotName = names.first!
-        print("NFCUnlockDaemon: Observing slot [\(slotName)]")
-
-        manager.getSlot(withName: slotName) { [weak self] slot in
-            guard let slot = slot else { return }
-            self?.observation = slot.observe(\.state, options: [.initial, .new]) { slot, _ in
-                switch slot.state {
-                case .validCard:
-                    print("NFCUnlockDaemon: Tag detected.")
-                    self?.handleCardInsertion(slot: slot)
-                case .empty:
-                    print("NFCUnlockDaemon: Slot is empty.")
-                case .missing:
-                    print("NFCUnlockDaemon: Slot missing.")
-                case .probing:
-                    print("NFCUnlockDaemon: Probing for tag...")
-                case .muteCard:
-                    print("NFCUnlockDaemon: Card is unresponsive (mute).")
-                @unknown default:
-                    break
-                }
+            if r == 0 {
+                let readerName = String(cString: readerBuf)
+                print("NFCUnlockDaemon: Tag detected on [\(readerName)]")
+                self.handleTagDetection(readerName: readerName)
             }
+
+            // Loop back regardless of success/failure
+            self.pollLoop()
         }
     }
 
-    private func handleCardInsertion(slot: TKSmartCardSlot) {
-        guard let card = slot.makeSmartCard() else {
-            print("ERROR: Failed to configure TKSmartCard context.")
+    // MARK: Tag handler
+
+    private func handleTagDetection(readerName: String) {
+        // Open card connection (same context, same handle for UID + auth APDUs)
+        let openResult = readerName.withCString { pcsc_auth_open($0) }
+        guard openResult == 0 else {
+            print("ERROR: SCardConnect failed for reader [\(readerName)].")
+            return
+        }
+        defer { pcsc_auth_close() }
+
+        // ── Read UID: FF CA 00 00 00 ─────────────────────────────────────────
+        let uidAPDU: [UInt8] = [0xFF, 0xCA, 0x00, 0x00, 0x00]
+        guard let uidRaw = sendRawAPDU(apdu: uidAPDU), uidRaw.count >= 2 else {
+            print("ERROR: UID read — no response.")
+            return
+        }
+        let uidSW = (UInt16(uidRaw[uidRaw.count - 2]) << 8) | UInt16(uidRaw[uidRaw.count - 1])
+        guard uidSW == 0x9000 else {
+            print("ERROR: UID read failed (SW: \(String(format: "%04X", uidSW))).")
+            return
+        }
+        let uidData = uidRaw.subdata(in: 0..<(uidRaw.count - 2))
+        let uid = uidData.hex()
+        print("NFCUnlockDaemon: Tag UID = \(uid)")
+
+        // ── User lookup (reload from disk so --add-user/--remove-user take effect
+        //    without restarting the daemon) ────────────────────────────────────
+        UserManager.shared.load()
+        guard let username = UserManager.shared.getUserByUID(uid) else {
+            print("NFCUnlockDaemon: UID \(uid) not registered.")
             return
         }
 
-        card.beginSession { [weak self] (success, error) in
-            guard success, error == nil else {
-                print("ERROR: Failed to begin smartcard communication session: \(String(describing: error))")
-                return
-            }
-            defer { card.endSession() }
+        // ── Rate limiting ─────────────────────────────────────────────────────
+        if isRateLimited(uid: uid) {
+            print("SECURITY: UID \(uid) is rate-limited. Skipping auth.")
+            return
+        }
 
-            do {
-                // Read the Tag's UID first to identify corresponding user
-                card.cla = 0xFF
-                let (sw, uidData) = try card.send(ins: 0xCA, p1: 0x00, p2: 0x00, data: nil, le: 0x00)
-                
-                guard sw == 0x9000 else {
-                    print("ERROR: Failed to fetch hardware UID (SW: \(String(format: "%04X", sw))).")
-                    return
-                }
-                
-                let uid = uidData.hex()
-                print("NFCUnlockDaemon: Read Tag UID: \(uid)")
-                
-                guard let targetUser = UserManager.shared.getUserByUID(uid) else {
-                    print("NFCUnlockDaemon: UID \(uid) does not correspond to an active configured user.")
-                    return
-                }
-                
-                print("NFCUnlockDaemon: Identified User: \(targetUser). Running mutual authentication...")
-                try self?.authenticateAndUnlock(card: card, username: targetUser)
-            } catch {
-                print("ERROR: Cryptographic authentication aborted: \(error.localizedDescription)")
-            }
+        print("NFCUnlockDaemon: Identified user [\(username)]. Starting EV2 auth...")
+
+        do {
+            try authenticateAndUnlock(username: username, uid: uid)
+        } catch {
+            print("ERROR: Auth threw exception: \(error.localizedDescription)")
+            recordFailure(uid: uid)
         }
     }
 
-    private func authenticateAndUnlock(card: TKSmartCard, username: String) throws {
+    // MARK: Raw APDU helper
+
+    private func sendRawAPDU(apdu: [UInt8]) -> Data? {
+        var response    = [UInt8](repeating: 0, count: 258)
+        var responseLen = UInt32(258)
+
+        let result = apdu.withUnsafeBytes { cmdBuf -> Int32 in
+            guard let cmdPtr = cmdBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return -1
+            }
+            return response.withUnsafeMutableBytes { respBuf -> Int32 in
+                guard let respPtr = respBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    return -1
+                }
+                return pcsc_auth_send(cmdPtr, UInt32(apdu.count), respPtr, &responseLen)
+            }
+        }
+
+        guard result == 0, responseLen >= 2 else { return nil }
+        return Data(response[0..<Int(responseLen)])
+    }
+
+    // MARK: EV2 mutual authentication
+
+    private func authenticateAndUnlock(username: String, uid: String) throws {
         guard let key = try KeychainManager.shared.getMasterKey(for: username) else {
-            print("ERROR: Master key for \(username) not resolved from Keychain.")
+            print("ERROR: Master key for \(username) not found.")
             return
         }
 
-        // Phase 1: Send proprietary command 0x71
-        card.cla = 0x90
-        let (sw, phase1Response) = try card.send(ins: 0x71, p1: 0x00, p2: 0x00, data: Data([0x00, 0x00]), le: 0x00)
-        guard sw == 0x91AF || (sw & 0xFF00 == 0x9100 && sw & 0xFF == 0xAF) else {
-            print("ERROR: Authentication Phase 1 failed (SW: \(String(format: "%04X", sw))).")
-            return
-        }
+        print("NFCUnlockDaemon: Key loaded for \(username).")
 
-        let encryptedRndB = phase1Response
         let ivZero = Data(repeating: 0, count: 16)
-        let rndB = AESCrypto.decrypt(key: key, data: encryptedRndB, mode: .cbc(iv: ivZero))
 
-        // Phase 2: Generate RndA challenge
-        var rndA = Data(count: 16)
-        _ = rndA.withUnsafeMutableBytes { buffer in
-            SecRandomCopyBytes(nil, 16, buffer.baseAddress!)
+        // ── SELECT APPLICATION (AID = D2 76 00 00 85 01 01) ──────────────────
+        // NTAG 424 DNA requires the NDEF application to be selected before
+        // AuthenticateEV2First; without it the card returns 0x9140 (NO_SUCH_KEY).
+        // APDU: 00 A4 04 0C 07 D2 76 00 00 85 01 01 00
+        let selectAPDU: [UInt8] = [0x00, 0xA4, 0x04, 0x0C, 0x07,
+                                   0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x01,
+                                   0x00]
+        guard let selRaw = sendRawAPDU(apdu: selectAPDU), selRaw.count >= 2 else {
+            print("ERROR: SELECT APPLICATION — no response.")
+            recordFailure(uid: uid)
+            return
         }
+        let selSW = (UInt16(selRaw[selRaw.count - 2]) << 8) | UInt16(selRaw[selRaw.count - 1])
+        guard selSW == 0x9000 else {
+            print("ERROR: SELECT APPLICATION failed (SW: \(String(format: "%04X", selSW))).")
+            recordFailure(uid: uid)
+            return
+        }
+        print("SELECT APPLICATION OK.")
 
-        let rndBPrime = rndB.rotatedLeftByOne()
-        var phase2PlainData = rndA
-        phase2PlainData.append(rndBPrime)
+        // ── Phase 1: AuthenticateEV2First (INS=0x71) ──────────────────────────
+        // APDU: 90 71 00 00 02 00 00 00
+        //   CLA=0x90 INS=0x71 P1=0x00 P2=0x00 Lc=0x02 Data=[KeyNo=0x00,LenCap=0x00] Le=0x00
+        let phase1APDU: [UInt8] = [0x90, 0x71, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]
+        guard let phase1Raw = sendRawAPDU(apdu: phase1APDU) else {
+            print("ERROR: Phase 1 — no response from card.")
+            recordFailure(uid: uid)
+            return
+        }
+        print("Phase 1 response (\(phase1Raw.count) bytes): \(phase1Raw.hex())")
 
-        let phase2Encrypted = AESCrypto.encrypt(key: key, data: phase2PlainData, mode: .cbc(iv: ivZero))
+        guard phase1Raw.count >= 18 else {
+            print("ERROR: Phase 1 response too short (\(phase1Raw.count) bytes, need ≥18).")
+            recordFailure(uid: uid)
+            return
+        }
+        let sw1 = (UInt16(phase1Raw[phase1Raw.count - 2]) << 8) | UInt16(phase1Raw[phase1Raw.count - 1])
+        guard sw1 == 0x91AF else {
+            print("ERROR: Phase 1 failed (SW: \(String(format: "%04X", sw1))).")
+            recordFailure(uid: uid)
+            return
+        }
+        let encRndB = phase1Raw.subdata(in: 0..<16)
+        let rndB    = AESCrypto.decrypt(key: key, data: encRndB, mode: .cbc(iv: ivZero))
+        print("Phase 1 OK. encRndB=\(encRndB.hex()) rndB=\(rndB.hex())")
 
-        card.cla = 0x90
-        let (sw2, phase2Response) = try card.send(ins: 0xAF, p1: 0x00, p2: 0x00, data: phase2Encrypted, le: 0x00)
-        guard sw2 == 0x9100 || sw2 == 0x9000 else {
-            print("ERROR: Authentication Phase 2 failed (SW: \(String(format: "%04X", sw2))).")
+        // ── Phase 2: send AES-CBC-encrypt(key, RndA || RndB') ────────────────
+        var rndA = Data(count: 16)
+        _ = rndA.withUnsafeMutableBytes { SecRandomCopyBytes(nil, 16, $0.baseAddress!) }
+
+        var phase2Plain = rndA
+        phase2Plain.append(rndB.rotatedLeftByOne())
+        let phase2Enc = AESCrypto.encrypt(key: key, data: phase2Plain, mode: .cbc(iv: ivZero))
+        print("Phase 2 send: rndA=\(rndA.hex()) enc=\(phase2Enc.hex())")
+
+        // APDU: 90 AF 00 00 20 [32 bytes] 00
+        var phase2APDU: [UInt8] = [0x90, 0xAF, 0x00, 0x00, 0x20]
+        phase2APDU.append(contentsOf: phase2Enc)
+        phase2APDU.append(0x00)
+
+        guard let phase2Raw = sendRawAPDU(apdu: phase2APDU) else {
+            print("ERROR: Phase 2 — no response from card.")
+            recordFailure(uid: uid)
+            return
+        }
+        print("Phase 2 response (\(phase2Raw.count) bytes): \(phase2Raw.hex())")
+
+        guard phase2Raw.count >= 34 else {
+            print("ERROR: Phase 2 response too short (\(phase2Raw.count) bytes, need ≥34).")
+            recordFailure(uid: uid)
+            return
+        }
+        let sw2 = (UInt16(phase2Raw[phase2Raw.count - 2]) << 8) | UInt16(phase2Raw[phase2Raw.count - 1])
+        guard sw2 == 0x9100 else {
+            print("ERROR: Phase 2 failed (SW: \(String(format: "%04X", sw2))).")
+            recordFailure(uid: uid)
             return
         }
 
-        let expectedRndAPrime = rndA.rotatedLeftByOne()
+        // Card response = 32-byte AES-CBC encrypted block:
+        //   TI (4 bytes) || RndA' (16 bytes) || PDcap2 (6 bytes) || PCDcap2 (6 bytes)
+        // All encrypted together under SesAuthENCKey with IV=0.
+        let phase2EncData = phase2Raw.subdata(in: 0..<32)
 
-        // Formulate session key candidates
+        // ── Session key derivation (AN12196 §6.5.1) ──────────────────────────
         var svTail = Data()
         svTail.append(rndA.subdata(in: 0..<2))
         for i in 0..<6 { svTail.append(rndA[2 + i] ^ rndB[i]) }
         svTail.append(rndB.subdata(in: 6..<16))
         svTail.append(rndA.subdata(in: 8..<16))
 
-        var svA55A = Data([0xA5, 0x5A, 0x00, 0x01, 0x00, 0x80])
-        svA55A.append(svTail)
-        var sv5AA5 = Data([0x5A, 0xA5, 0x00, 0x01, 0x00, 0x80])
-        sv5AA5.append(svTail)
+        var svENC = Data([0xA5, 0x5A, 0x00, 0x01, 0x00, 0x80]); svENC.append(svTail)
+        var svMAC = Data([0x5A, 0xA5, 0x00, 0x01, 0x00, 0x80]); svMAC.append(svTail)
 
-        let keyA55A = AESCMAC.cmac(key: key, message: svA55A)
-        let key5AA5 = AESCMAC.cmac(key: key, message: sv5AA5)
+        let sesAuthENCKey = AESCMAC.cmac(key: key, message: svENC)
+        let sesAuthMACKey = AESCMAC.cmac(key: key, message: svMAC)
+        print("SesAuthENCKey=\(sesAuthENCKey.hex())")
+        print("SesAuthMACKey=\(sesAuthMACKey.hex())")
 
-        let candidates: [(String, Data)] = [
-            ("A55A", keyA55A),
-            ("5AA5", key5AA5),
-            ("K", key)
-        ]
+        // ── Verify RndA' ──────────────────────────────────────────────────────
+        // Decrypt the 32-byte block with SesAuthENCKey, IV=0.
+        // Bytes [4..19] of the plaintext are RndA' — must equal rndA rotated left 1.
+        let dec = AESCrypto.decrypt(key: sesAuthENCKey, data: phase2EncData, mode: .cbc(iv: ivZero))
+        print("Phase 2 decrypted block: \(dec.hex())")
 
-        var authSucceeded = false
-        for (label, decKey) in candidates {
-            let dec = AESCrypto.decrypt(key: decKey, data: phase2Response, mode: .cbc(iv: ivZero))
-            guard dec.count >= 20 else { continue }
-            let rndAP = dec.subdata(in: 4..<20)
-            if rndAP == expectedRndAPrime {
-                authSucceeded = true
-                print("NFCUnlockDaemon: Challenge validated against candidate [\(label)].")
-                break
-            }
-        }
+        let expectedRndAPrime = rndA.rotatedLeftByOne()
 
-        guard authSucceeded else {
-            print("ERROR: Failed cryptographic verification. Unauthorised tag.")
+        guard dec.count >= 20 else {
+            print("ERROR: Decrypted block too short (\(dec.count) bytes).")
+            recordFailure(uid: uid)
             return
         }
 
-        print("NFCUnlockDaemon: Cryptographic verification succeeded for \(username).")
+        let gotRndAPrime = dec.subdata(in: 4..<20)
+
+        // If SesAuthENCKey fails, fall back to raw key (factory default tags sometimes
+        // produce a response encrypted under the master key rather than the session key).
+        var ti = Data()
+        if gotRndAPrime == expectedRndAPrime {
+            ti = dec.subdata(in: 0..<4)
+            print("NFCUnlockDaemon: RndA' verified with SesAuthENCKey.")
+        } else {
+            print("SesAuthENCKey mismatch — trying raw master key decrypt as fallback...")
+            let dec2 = AESCrypto.decrypt(key: key, data: phase2EncData, mode: .cbc(iv: ivZero))
+            print("Fallback decrypted: \(dec2.hex())")
+            let got2 = dec2.count >= 20 ? dec2.subdata(in: 4..<20) : Data()
+            if got2 == expectedRndAPrime {
+                ti = dec2.subdata(in: 0..<4)
+                print("NFCUnlockDaemon: RndA' verified with master key (fallback).")
+            } else {
+                print("ERROR: RndA' mismatch — tag failed mutual auth.")
+                print("  expected: \(expectedRndAPrime.hex())")
+                print("  got (SesKey): \(gotRndAPrime.hex())")
+                print("  got (MstKey): \(dec2.count >= 20 ? dec2.subdata(in:4..<20).hex() : "short")")
+                recordFailure(uid: uid)
+                return
+            }
+        }
+
+        // ── Success ───────────────────────────────────────────────────────────
+        print("Auth succeeded — user=\(username) uid=\(uid) ti=\(ti.hex())")
 
         let statePath = "/var/run/nfc_unlock.state"
-        let token = "\(Date().timeIntervalSince1970)\n"
+        let token = "\(Date().timeIntervalSince1970)\n\(username)\n"
         try token.write(toFile: statePath, atomically: true, encoding: .utf8)
         chmod(statePath, 0600)
-
-        print("NFCUnlockDaemon: Authorisation token cached.")
+        resetFailures(uid: uid)
+        print("NFCUnlockDaemon: Token written.")
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
@@ -547,85 +686,70 @@ if args.contains("--add-user") {
         exit(1)
     }
     let username = args[index + 1]
-    let uid = args[index + 2]
-    let keyHex = args[index + 3]
-    
+    let uid      = args[index + 2]
+    let keyHex   = args[index + 3]
+
     guard let keyData = Data.fromHex(keyHex), keyData.count == 16 else {
-        print("Error: AES key must comprise exactly 16 bytes.")
+        print("Error: AES key must be exactly 16 bytes (32 hex chars).")
         exit(1)
     }
-    
+
     do {
         try KeychainManager.shared.saveMasterKey(keyData, for: username)
         UserManager.shared.addUser(username: username, uid: uid)
-        print("Success: Configured user [\(username)] with UID [\(uid)].")
+        print("Success: user [\(username)] UID=[\(uid)] registered.")
         exit(0)
     } catch {
-        print("Error: Administrative update failed: \(error.localizedDescription)")
+        print("Error: \(error.localizedDescription)")
         exit(1)
     }
+
 } else if args.contains("--remove-user") {
     guard let index = args.firstIndex(of: "--remove-user"), index + 1 < args.count else {
         print("Usage: nfc_unlockd --remove-user <username>")
         exit(1)
     }
-    let username = args[index + 1]
-    UserManager.shared.removeUser(username: username)
-    print("Success: Removed user [\(username)].")
+    UserManager.shared.removeUser(username: args[index + 1])
+    print("Success: removed user [\(args[index + 1])].")
     exit(0)
+
 } else if args.contains("--suspend-user") {
     guard let index = args.firstIndex(of: "--suspend-user"), index + 1 < args.count else {
         print("Usage: nfc_unlockd --suspend-user <username>")
         exit(1)
     }
-    let username = args[index + 1]
-    UserManager.shared.suspendUser(username: username)
-    print("Success: Suspended user [\(username)].")
+    UserManager.shared.suspendUser(username: args[index + 1])
+    print("Success: suspended user [\(args[index + 1])].")
     exit(0)
+
 } else if args.contains("--activate-user") {
     guard let index = args.firstIndex(of: "--activate-user"), index + 1 < args.count else {
         print("Usage: nfc_unlockd --activate-user <username>")
         exit(1)
     }
-    let username = args[index + 1]
-    UserManager.shared.activateUser(username: username)
-    print("Success: Activated user [\(username)].")
+    UserManager.shared.activateUser(username: args[index + 1])
+    print("Success: activated user [\(args[index + 1])].")
     exit(0)
+
 } else if args.contains("--status") {
-    print("=== macOS NFC Background Service Status ===")
+    print("=== macOS NFC Unlock — Status ===")
     if let manager = TKSmartCardSlotManager.default {
         let names = manager.slotNames
-        print("Connected Readers: \(names.count)")
-        for name in names {
-            print(" - \(name)")
-            let semaphore = DispatchSemaphore(value: 0)
-            manager.getSlot(withName: name) { slot in
-                guard let slot = slot, slot.state == .validCard, let card = slot.makeSmartCard() else {
-                    semaphore.signal()
-                    return
-                }
-                card.beginSession { success, _ in
-                    if success {
-                        card.cla = 0xFF
-                        if let (sw, uidData) = try? card.send(ins: 0xCA, p1: 0x00, p2: 0x00, data: nil, le: 0x00), sw == 0x9000 {
-                            print("   [Active Tag UID: \(uidData.hex())]")
-                        }
-                        card.endSession()
-                    }
-                    semaphore.signal()
-                }
-            }
-            _ = semaphore.wait(timeout: .now() + 1.0)
-        }
+        print("Connected readers: \(names.count)")
+        for name in names { print("  - \(name)") }
     }
-    print("Registered Users: \(UserManager.shared.users.count)")
+    print("Registered users: \(UserManager.shared.users.count)")
     for (user, config) in UserManager.shared.users {
         let hasKey = (try? KeychainManager.shared.getMasterKey(for: user)) != nil
-        print(" - \(user) (UID: \(config.uid), Status: \(config.status), Key: \(hasKey ? "Set" : "Missing"))")
+        print("  - \(user)  UID=\(config.uid)  status=\(config.status)  key=\(hasKey ? "OK" : "MISSING")")
     }
     exit(0)
+
 } else {
+    print("NFCUnlockDaemon: Starting. UID=\(getuid())")
     let monitor = NFCMonitor()
     monitor.start()
-    dispatchMain()
+    withExtendedLifetime(monitor) {
+        dispatchMain()
+    }
 }

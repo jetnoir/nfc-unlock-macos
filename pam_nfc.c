@@ -20,27 +20,49 @@
 PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv) {
     const char *state_file = "/var/run/nfc_unlock.state";
     struct stat st;
-    
-    // Check if the secure authorisation token exists
+
     if (stat(state_file, &st) != 0) {
         return PAM_AUTH_ERR;
     }
-    
-    // Strict validation: Ensure root is the owner of the token
+
     if (st.st_uid != 0) {
         return PAM_AUTH_ERR;
     }
-    
-    // Verify the freshness of the token (expires in 5 seconds)
+
     time_t now = time(NULL);
     if (now - st.st_mtime > 5 || now - st.st_mtime < 0) {
-        unlink(state_file); // Prune expired token
+        unlink(state_file);
         return PAM_AUTH_ERR;
     }
-    
-    // Consume the authorisation token to prevent replay attacks
+
+    // Validate that the token was issued for the PAM user being authenticated
+    FILE *f = fopen(state_file, "r");
+    if (!f) {
+        return PAM_AUTH_ERR;
+    }
+    char ts_line[64], user_line[256];
+    if (!fgets(ts_line, sizeof(ts_line), f) || !fgets(user_line, sizeof(user_line), f)) {
+        fclose(f);
+        unlink(state_file);
+        return PAM_AUTH_ERR;
+    }
+    fclose(f);
+
+    size_t len = strlen(user_line);
+    if (len > 0 && user_line[len - 1] == '\n') user_line[len - 1] = '\0';
+
+    const char *pam_user = NULL;
+    if (pam_get_user(pamh, &pam_user, NULL) != PAM_SUCCESS || pam_user == NULL) {
+        unlink(state_file);
+        return PAM_AUTH_ERR;
+    }
+
+    if (strcmp(pam_user, user_line) != 0) {
+        unlink(state_file);
+        return PAM_AUTH_ERR;
+    }
+
     unlink(state_file);
-    
     return PAM_SUCCESS;
 }
 
