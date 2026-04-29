@@ -221,18 +221,49 @@ struct AddUserSheet: View {
     @ObservedObject var model: DaemonModel
     @Binding var isPresented: Bool
 
+    // Mode: program a fresh tag (primary) vs register an already-programmed tag
+    @State private var programMode = true
+
     @State private var username = ""
-    @State private var uid      = ""
+    @State private var uid      = ""       // only used in manual mode
     @State private var keyHex   = ""
     @State private var saving   = false
     @State private var errorMsg = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Register NFC Tag").font(.title2.weight(.semibold))
 
+            // ── Title + mode picker ───────────────────────────────────────────
+            HStack {
+                Text("Add NFC Tag").font(.title2.weight(.semibold))
+                Spacer()
+                Picker("", selection: $programMode) {
+                    Text("Program new tag").tag(true)
+                    Text("Register existing").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 240)
+            }
+
+            // ── Explanation ───────────────────────────────────────────────────
+            if programMode {
+                Label("Tap a factory-fresh NTAG 424 DNA tag when you click **Program & Register**. The app will write the key to the tag and register the user automatically.",
+                      systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Label("The tag has already been programmed with this key. Just store the registration — no key will be written to the tag.",
+                      systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            // ── Fields ────────────────────────────────────────────────────────
             LabeledField("macOS Username", placeholder: "e.g. stuart", text: $username)
-            LabeledField("Tag UID (hex)",  placeholder: "e.g. 046F30BA1E1E90", text: $uid)
+
+            if !programMode {
+                LabeledField("Tag UID (hex)", placeholder: "e.g. 046F30BA1E1E90", text: $uid)
+            }
 
             HStack(alignment: .bottom, spacing: 8) {
                 LabeledField("AES-128 Key (32 hex chars)",
@@ -252,28 +283,51 @@ struct AddUserSheet: View {
                     .font(.caption).foregroundStyle(Color.red)
             }
 
+            // ── Buttons ───────────────────────────────────────────────────────
             HStack {
                 Spacer()
                 Button("Cancel") { isPresented = false }
                     .keyboardShortcut(.cancelAction)
-                Button("Register") { save() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!isValid || saving)
+                if programMode {
+                    Button("Program & Register") { programAndRegister() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!isProgramValid || saving)
+                } else {
+                    Button("Register") { registerOnly() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!isRegisterValid || saving)
+                }
             }
         }
         .padding(24)
-        .frame(width: 440)
+        .frame(width: 460)
     }
 
-    private var isValid: Bool {
+    private var isProgramValid: Bool {
+        !username.isEmpty &&
+        keyHex.count == 32 &&
+        keyHex.allSatisfy(\.isHexDigit)
+    }
+
+    private var isRegisterValid: Bool {
         !username.isEmpty &&
         uid.count >= 8 &&
         keyHex.count == 32 &&
         keyHex.allSatisfy(\.isHexDigit)
     }
 
-    private func save() {
+    private func programAndRegister() {
+        saving = true; errorMsg = ""
+        model.programTag(username: username, keyHex: keyHex) { ok, msg in
+            saving = false
+            if ok { isPresented = false }
+            else  { errorMsg = msg.isEmpty ? "Failed — ensure the daemon is running and a tag is on the reader." : msg }
+        }
+    }
+
+    private func registerOnly() {
         saving = true; errorMsg = ""
         model.addUser(username: username, uid: uid.uppercased(), keyHex: keyHex) { ok, msg in
             saving = false

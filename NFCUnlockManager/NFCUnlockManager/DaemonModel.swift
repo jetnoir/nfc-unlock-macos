@@ -154,6 +154,14 @@ class DaemonModel: ObservableObject {
         runPrivileged(cmd) { ok in completion(ok, ok ? "" : "Command failed.") }
     }
 
+    func programTag(username: String, keyHex: String,
+                    completion: @escaping (Bool, String) -> Void) {
+        let cmd = "\(daemonPath) --program-tag \(username) \(keyHex)"
+        runPrivileged(cmd) { ok in
+            completion(ok, ok ? "" : "Program failed — ensure daemon is running and tag is on reader.")
+        }
+    }
+
     func removeUser(_ username: String, completion: @escaping (Bool) -> Void) {
         runPrivileged("\(daemonPath) --remove-user \(username)", completion: completion)
     }

@@ -534,19 +534,58 @@ class NFCMonitor {
         case eraseTag    // ChangeKey back to factory all-zeros, then remove user record
     }
 
-    // MARK: Verify-only (dry-run EV2 auth, no token write)
+    // MARK: EV2 session context (returned by performEV2Auth)
+
+    private struct EV2Session {
+        let sesAuthENCKey: Data
+        let sesAuthMACKey: Data
+        let ti:            Data
+    }
+
+    // MARK: Public entry points
 
     func verifyTagOnly(readerName: String, username: String) throws {
         try authenticateAndUnlock(username: username, uid: "verify", mode: .verifyOnly)
     }
 
-    // MARK: Erase tag (ChangeKey → all-zeros, remove user record)
-
     func eraseTagForUser(readerName: String, username: String) throws {
         try authenticateAndUnlock(username: username, uid: "erase", mode: .eraseTag)
     }
 
-    // MARK: EV2 mutual authentication
+    /// Program a fresh (factory-default) NTAG 424 DNA tag with a new AES-128 key,
+    /// then register the user.  The card connection must already be open.
+    /// Authenticates with all-zeros (factory default) then sends ChangeKey.
+    /// Returns the tag UID so the caller can display or log it.
+    @discardableResult
+    func programTag(username: String, newKey: Data) throws -> String {
+        // Read UID
+        let uidAPDU: [UInt8] = [0xFF, 0xCA, 0x00, 0x00, 0x00]
+        guard let uidRaw = sendRawAPDU(apdu: uidAPDU),
+              uidRaw.count >= 4,
+              (UInt16(uidRaw[uidRaw.count-2]) << 8 | UInt16(uidRaw[uidRaw.count-1])) == 0x9000
+        else {
+            throw NSError(domain: "NFCUnlock", code: -3,
+                          userInfo: [NSLocalizedDescriptionKey: "Could not read tag UID"])
+        }
+        let uid = uidRaw.subdata(in: 0..<(uidRaw.count - 2)).hex()
+        print("NFCUnlockDaemon: Programming tag UID=\(uid) for user [\(username)]")
+
+        // Authenticate with the factory all-zeros key
+        let factoryKey = Data(repeating: 0, count: 16)
+        let session = try performEV2Auth(key: factoryKey, uid: uid)
+
+        // Change the tag's key to the new key
+        try changeKey(to: newKey, session: session)
+        print("NFCUnlockDaemon: ChangeKey OK — tag programmed with new key.")
+
+        // Register the user (store key + add user record)
+        try KeychainManager.shared.saveMasterKey(newKey, for: username)
+        UserManager.shared.addUser(username: username, uid: uid)
+        print("NFCUnlockDaemon: User [\(username)] registered with UID=\(uid).")
+        return uid
+    }
+
+    // MARK: EV2 mutual authentication (internal)
 
     private func authenticateAndUnlock(username: String, uid: String) throws {
         try authenticateAndUnlock(username: username, uid: uid, mode: .unlock)
@@ -560,145 +599,17 @@ class NFCMonitor {
 
         print("NFCUnlockDaemon: Key loaded for \(username).")
 
-        let ivZero = Data(repeating: 0, count: 16)
+        let session = try performEV2Auth(key: key, uid: uid)
 
-        // ── SELECT APPLICATION (AID = D2 76 00 00 85 01 01) ──────────────────
-        // NTAG 424 DNA requires the NDEF application to be selected before
-        // AuthenticateEV2First; without it the card returns 0x9140 (NO_SUCH_KEY).
-        // APDU: 00 A4 04 0C 07 D2 76 00 00 85 01 01 00
-        let selectAPDU: [UInt8] = [0x00, 0xA4, 0x04, 0x0C, 0x07,
-                                   0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x01,
-                                   0x00]
-        guard let selRaw = sendRawAPDU(apdu: selectAPDU), selRaw.count >= 2 else {
-            print("ERROR: SELECT APPLICATION — no response.")
-            recordFailure(uid: uid)
-            return
-        }
-        let selSW = (UInt16(selRaw[selRaw.count - 2]) << 8) | UInt16(selRaw[selRaw.count - 1])
-        guard selSW == 0x9000 else {
-            print("ERROR: SELECT APPLICATION failed (SW: \(String(format: "%04X", selSW))).")
-            recordFailure(uid: uid)
-            return
-        }
-        print("SELECT APPLICATION OK.")
-
-        // ── Phase 1: AuthenticateEV2First (INS=0x71) ──────────────────────────
-        // APDU: 90 71 00 00 02 00 00 00
-        //   CLA=0x90 INS=0x71 P1=0x00 P2=0x00 Lc=0x02 Data=[KeyNo=0x00,LenCap=0x00] Le=0x00
-        let phase1APDU: [UInt8] = [0x90, 0x71, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]
-        guard let phase1Raw = sendRawAPDU(apdu: phase1APDU) else {
-            print("ERROR: Phase 1 — no response from card.")
-            recordFailure(uid: uid)
-            return
-        }
-        guard phase1Raw.count >= 18 else {
-            print("ERROR: Phase 1 response too short (\(phase1Raw.count) bytes, need ≥18).")
-            recordFailure(uid: uid)
-            return
-        }
-        let sw1 = (UInt16(phase1Raw[phase1Raw.count - 2]) << 8) | UInt16(phase1Raw[phase1Raw.count - 1])
-        guard sw1 == 0x91AF else {
-            print("ERROR: Phase 1 failed (SW: \(String(format: "%04X", sw1))).")
-            recordFailure(uid: uid)
-            return
-        }
-        let encRndB = phase1Raw.subdata(in: 0..<16)
-        let rndB    = AESCrypto.decrypt(key: key, data: encRndB, mode: .cbc(iv: ivZero))
-        print("NFCUnlockDaemon: Phase 1 OK.")
-
-        // ── Phase 2: send AES-CBC-encrypt(key, RndA || RndB') ────────────────
-        var rndA = Data(count: 16)
-        _ = rndA.withUnsafeMutableBytes { SecRandomCopyBytes(nil, 16, $0.baseAddress!) }
-
-        var phase2Plain = rndA
-        phase2Plain.append(rndB.rotatedLeftByOne())
-        let phase2Enc = AESCrypto.encrypt(key: key, data: phase2Plain, mode: .cbc(iv: ivZero))
-
-        // APDU: 90 AF 00 00 20 [32 bytes] 00
-        var phase2APDU: [UInt8] = [0x90, 0xAF, 0x00, 0x00, 0x20]
-        phase2APDU.append(contentsOf: phase2Enc)
-        phase2APDU.append(0x00)
-
-        guard let phase2Raw = sendRawAPDU(apdu: phase2APDU) else {
-            print("ERROR: Phase 2 — no response from card.")
-            recordFailure(uid: uid)
-            return
-        }
-        guard phase2Raw.count >= 34 else {
-            print("ERROR: Phase 2 response too short (\(phase2Raw.count) bytes, need ≥34).")
-            recordFailure(uid: uid)
-            return
-        }
-        let sw2 = (UInt16(phase2Raw[phase2Raw.count - 2]) << 8) | UInt16(phase2Raw[phase2Raw.count - 1])
-        guard sw2 == 0x9100 else {
-            print("ERROR: Phase 2 failed (SW: \(String(format: "%04X", sw2))).")
-            recordFailure(uid: uid)
-            return
-        }
-
-        // Card response = 32-byte AES-CBC encrypted block:
-        //   TI (4 bytes) || RndA' (16 bytes) || PDcap2 (6 bytes) || PCDcap2 (6 bytes)
-        // All encrypted together under SesAuthENCKey with IV=0.
-        let phase2EncData = phase2Raw.subdata(in: 0..<32)
-
-        // ── Session key derivation (AN12196 §6.5.1) ──────────────────────────
-        var svTail = Data()
-        svTail.append(rndA.subdata(in: 0..<2))
-        for i in 0..<6 { svTail.append(rndA[2 + i] ^ rndB[i]) }
-        svTail.append(rndB.subdata(in: 6..<16))
-        svTail.append(rndA.subdata(in: 8..<16))
-
-        var svENC = Data([0xA5, 0x5A, 0x00, 0x01, 0x00, 0x80]); svENC.append(svTail)
-        var svMAC = Data([0x5A, 0xA5, 0x00, 0x01, 0x00, 0x80]); svMAC.append(svTail)
-
-        let sesAuthENCKey = AESCMAC.cmac(key: key, message: svENC)
-        let sesAuthMACKey = AESCMAC.cmac(key: key, message: svMAC)
-
-        // ── Verify RndA' ──────────────────────────────────────────────────────
-        // Decrypt the 32-byte block with SesAuthENCKey, IV=0.
-        // Bytes [4..19] of the plaintext are RndA' — must equal rndA rotated left 1.
-        // ── Verify RndA' — try all three key candidates (mirrors Whitbyjet) ──────
-        // NTAG 424 DNA with the factory-default all-zeros key returns Phase 2
-        // encrypted under the raw master key rather than the derived SesAuthENCKey.
-        // With a real non-zero key the A55A (SesAuthENCKey) candidate wins first.
-        let expectedRndAPrime = rndA.rotatedLeftByOne()
-        let candidates: [(String, Data)] = [
-            ("SesAuthENCKey", sesAuthENCKey),
-            ("SesAuthMACKey", sesAuthMACKey),
-            ("MasterKey",     key),
-        ]
-
-        var ti       = Data()
-        var authOK   = false
-        for (label, decKey) in candidates {
-            let dec = AESCrypto.decrypt(key: decKey, data: phase2EncData, mode: .cbc(iv: ivZero))
-            guard dec.count >= 20 else { continue }
-            if dec.subdata(in: 4..<20) == expectedRndAPrime {
-                ti     = dec.subdata(in: 0..<4)
-                authOK = true
-                print("NFCUnlockDaemon: RndA' verified [\(label)].")
-                break
-            }
-        }
-
-        guard authOK else {
-            print("ERROR: RndA' mismatch — tag failed mutual auth. uid=\(uid)")
-            recordFailure(uid: uid)
-            return
-        }
-
-        // ── Success ───────────────────────────────────────────────────────────
-        print("Auth succeeded — user=\(username) uid=\(uid) ti=\(ti.hex())")
+        // ── Post-auth action ──────────────────────────────────────────────────
+        print("Auth succeeded — user=\(username) uid=\(uid) ti=\(session.ti.hex())")
 
         switch mode {
         case .verifyOnly:
-            return  // no side effects
+            return
 
         case .eraseTag:
-            try changeKeyToFactory(sesAuthENCKey: sesAuthENCKey,
-                                   sesAuthMACKey: sesAuthMACKey,
-                                   ti: ti)
-            // Remove the user record so the daemon no longer tries to unlock with this tag
+            try changeKey(to: Data(repeating: 0, count: 16), session: session)
             UserManager.shared.removeUser(username: username)
             print("NFCUnlockDaemon: Tag erased and user [\(username)] removed.")
 
@@ -716,78 +627,147 @@ class NFCMonitor {
         }
     }
 
-    // MARK: ChangeKey (same-key, factory reset to all-zeros)
-    //
-    // Called after successful EV2 auth; resets NTAG 424 DNA application key 0
-    // back to the factory-default AES-128 all-zeros key.
-    //
-    // AN12196 §9.3.6 — same-key change (k_authenticated == k_target):
-    //   PlainData = NewKey(16) || KeyVersion(1) || CRC32_JAMCRC(NewKey)(4)   [21 bytes]
-    //   EncData   = E(SesAuthENCKey, IV_cmdctr, ISO-padded PlainData)          [32 bytes]
-    //   MAC_input = 0xC4 || CmdCtr_LE(2) || TI(4) || KeyNo(1) || EncData
-    //   MAC       = CMAC(SesAuthMACKey, MAC_input), truncated to odd bytes     [8 bytes]
-    //   APDU data = KeyNo(1) || EncData(32) || MAC(8)                          [41 bytes]
+    // MARK: EV2 auth core — takes an explicit key, returns session state
 
-    private func changeKeyToFactory(sesAuthENCKey: Data,
-                                    sesAuthMACKey: Data,
-                                    ti: Data) throws {
-        let newKey      = Data(repeating: 0, count: 16)   // all-zeros = factory default
-        let keyNo: UInt8    = 0x00
+    private func performEV2Auth(key: Data, uid: String) throws -> EV2Session {
+        let ivZero = Data(repeating: 0, count: 16)
+
+        // SELECT APPLICATION
+        let selectAPDU: [UInt8] = [0x00, 0xA4, 0x04, 0x0C, 0x07,
+                                   0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x01, 0x00]
+        guard let selRaw = sendRawAPDU(apdu: selectAPDU), selRaw.count >= 2 else {
+            throw nfcError("SELECT APPLICATION — no response")
+        }
+        let selSW = u16SW(selRaw)
+        guard selSW == 0x9000 else { throw nfcError("SELECT APPLICATION SW=\(swHex(selSW))") }
+        print("SELECT APPLICATION OK.")
+
+        // Phase 1: AuthenticateEV2First (INS=0x71)
+        let phase1APDU: [UInt8] = [0x90, 0x71, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]
+        guard let phase1Raw = sendRawAPDU(apdu: phase1APDU), phase1Raw.count >= 18 else {
+            throw nfcError("Phase 1 — no response")
+        }
+        let sw1 = u16SW(phase1Raw)
+        guard sw1 == 0x91AF else { throw nfcError("Phase 1 SW=\(swHex(sw1))"); }
+        let rndB = AESCrypto.decrypt(key: key,
+                                     data: phase1Raw.subdata(in: 0..<16),
+                                     mode: .cbc(iv: ivZero))
+        print("NFCUnlockDaemon: Phase 1 OK.")
+
+        // Phase 2: send E(key, RndA || RndB')
+        var rndA = Data(count: 16)
+        _ = rndA.withUnsafeMutableBytes { SecRandomCopyBytes(nil, 16, $0.baseAddress!) }
+        var phase2Plain = rndA; phase2Plain.append(rndB.rotatedLeftByOne())
+        let phase2Enc = AESCrypto.encrypt(key: key, data: phase2Plain, mode: .cbc(iv: ivZero))
+        var phase2APDU: [UInt8] = [0x90, 0xAF, 0x00, 0x00, 0x20]
+        phase2APDU.append(contentsOf: phase2Enc); phase2APDU.append(0x00)
+
+        guard let phase2Raw = sendRawAPDU(apdu: phase2APDU), phase2Raw.count >= 34 else {
+            throw nfcError("Phase 2 — no response")
+        }
+        let sw2 = u16SW(phase2Raw)
+        guard sw2 == 0x9100 else { throw nfcError("Phase 2 SW=\(swHex(sw2))") }
+
+        // Session key derivation (AN12196 §6.5.1)
+        var svTail = Data()
+        svTail.append(rndA.subdata(in: 0..<2))
+        for i in 0..<6 { svTail.append(rndA[2 + i] ^ rndB[i]) }
+        svTail.append(rndB.subdata(in: 6..<16))
+        svTail.append(rndA.subdata(in: 8..<16))
+        var svENC = Data([0xA5, 0x5A, 0x00, 0x01, 0x00, 0x80]); svENC.append(svTail)
+        var svMAC = Data([0x5A, 0xA5, 0x00, 0x01, 0x00, 0x80]); svMAC.append(svTail)
+        let sesAuthENCKey = AESCMAC.cmac(key: key, message: svENC)
+        let sesAuthMACKey = AESCMAC.cmac(key: key, message: svMAC)
+
+        // Verify RndA' — three candidates (factory all-zeros key uses master-key path)
+        let phase2EncData    = phase2Raw.subdata(in: 0..<32)
+        let expectedRndAPrime = rndA.rotatedLeftByOne()
+        let candidates: [(String, Data)] = [
+            ("SesAuthENCKey", sesAuthENCKey),
+            ("SesAuthMACKey", sesAuthMACKey),
+            ("MasterKey",     key),
+        ]
+        var ti     = Data()
+        var authOK = false
+        for (label, decKey) in candidates {
+            let dec = AESCrypto.decrypt(key: decKey, data: phase2EncData, mode: .cbc(iv: ivZero))
+            guard dec.count >= 20 else { continue }
+            if dec.subdata(in: 4..<20) == expectedRndAPrime {
+                ti = dec.subdata(in: 0..<4); authOK = true
+                print("NFCUnlockDaemon: RndA' verified [\(label)].")
+                break
+            }
+        }
+        guard authOK else {
+            recordFailure(uid: uid)
+            throw nfcError("RndA' mismatch — tag failed mutual auth")
+        }
+        return EV2Session(sesAuthENCKey: sesAuthENCKey, sesAuthMACKey: sesAuthMACKey, ti: ti)
+    }
+
+    // MARK: ChangeKey (same-key change, AN12196 §9.3.6)
+    //
+    // Works for any target key — erase (→ zeros) or program (→ new key).
+    // PlainData = NewKey(16) || KeyVersion(1) || CRC32_JAMCRC(NewKey)(4)  [21 bytes]
+    // EncData   = E_CBC(SesAuthENCKey, IV_ctr, ISO-padded PlainData)       [32 bytes]
+    // MAC       = truncated CMAC (odd-indexed bytes) of C4||CtrLE||TI||KeyNo||EncData
+    // APDU data = KeyNo(1) || EncData(32) || MAC(8)                        [41 bytes]
+
+    private func changeKey(to newKey: Data, session: EV2Session) throws {
+        let keyNo: UInt8      = 0x00
         let keyVersion: UInt8 = 0x00
-        let cmdCounter  = 0
+        let cmdCounter        = 0
 
-        // ── Plain data ──────────────────────────────────────────────────────
         var plainData = newKey
         plainData.append(keyVersion)
-        plainData.append(crc32JAMCRC(newKey))     // 4-byte JAMCRC little-endian
-        // 21 bytes total → ISO 7816-4 padding to 32 bytes
+        plainData.append(crc32JAMCRC(newKey))
 
-        // ── Encryption IV (AN12196 §7.5.1): E_ECB(SesAuthENCKey, 0xA55A||TI||CtrLE||0x00*8)
+        // Encryption IV: E_ECB(SesAuthENCKey, 0xA55A||TI||CtrLE||0x00*8)
         var ivInput = Data([0xA5, 0x5A])
-        ivInput.append(ti)
+        ivInput.append(session.ti)
         ivInput.append(UInt8(cmdCounter & 0xFF))
         ivInput.append(UInt8((cmdCounter >> 8) & 0xFF))
-        ivInput.append(Data(repeating: 0, count: 8))  // pad to 16 bytes
-        let encIV = AESCrypto.encrypt(key: sesAuthENCKey, data: ivInput, mode: .ecb)
+        ivInput.append(Data(repeating: 0, count: 8))
+        let encIV = AESCrypto.encrypt(key: session.sesAuthENCKey, data: ivInput, mode: .ecb)
 
-        // ── Encrypt with ISO 7816-4 padding ─────────────────────────────────
         var paddedPlain = plainData
         paddedPlain.append(0x80)
         while paddedPlain.count % 16 != 0 { paddedPlain.append(0x00) }
-        let encData = AESCrypto.encrypt(key: sesAuthENCKey, data: paddedPlain, mode: .cbc(iv: encIV))
+        let encData = AESCrypto.encrypt(key: session.sesAuthENCKey,
+                                        data: paddedPlain, mode: .cbc(iv: encIV))
 
-        // ── Truncated CMAC (odd-indexed bytes of full 16-byte CMAC) ─────────
-        var macInput = Data([0xC4])                          // INS
+        var macInput = Data([0xC4])
         macInput.append(UInt8(cmdCounter & 0xFF))
         macInput.append(UInt8((cmdCounter >> 8) & 0xFF))
-        macInput.append(ti)
+        macInput.append(session.ti)
         macInput.append(Data([keyNo]))
         macInput.append(encData)
-        let fullMAC = AESCMAC.cmac(key: sesAuthMACKey, message: macInput)
+        let fullMAC  = AESCMAC.cmac(key: session.sesAuthMACKey, message: macInput)
         let truncMAC = Data([1,3,5,7,9,11,13,15].map { fullMAC[$0] })
 
-        // ── APDU: 90 C4 00 00 [len] KeyNo EncData MAC 00 ────────────────────
-        var cmdData = Data([keyNo])
-        cmdData.append(encData)
-        cmdData.append(truncMAC)
-
+        var cmdData = Data([keyNo]); cmdData.append(encData); cmdData.append(truncMAC)
         var apdu: [UInt8] = [0x90, 0xC4, 0x00, 0x00, UInt8(cmdData.count)]
-        apdu.append(contentsOf: cmdData)
-        apdu.append(0x00)
+        apdu.append(contentsOf: cmdData); apdu.append(0x00)
 
-        print("NFCUnlockDaemon: Sending ChangeKey (factory reset)...")
+        print("NFCUnlockDaemon: Sending ChangeKey...")
         guard let resp = sendRawAPDU(apdu: apdu), resp.count >= 2 else {
-            throw NSError(domain: "NFCUnlock", code: -1,
-                          userInfo: [NSLocalizedDescriptionKey: "ChangeKey — no response from tag"])
+            throw nfcError("ChangeKey — no response")
         }
-        let sw = (UInt16(resp[resp.count - 2]) << 8) | UInt16(resp[resp.count - 1])
-        guard sw == 0x9100 else {
-            throw NSError(domain: "NFCUnlock", code: -2,
-                          userInfo: [NSLocalizedDescriptionKey:
-                              "ChangeKey failed SW=\(String(format: "%04X", sw))"])
-        }
-        print("NFCUnlockDaemon: ChangeKey OK — tag key reset to factory default.")
+        let sw = u16SW(resp)
+        guard sw == 0x9100 else { throw nfcError("ChangeKey SW=\(swHex(sw))") }
+        print("NFCUnlockDaemon: ChangeKey OK.")
     }
+
+    // MARK: Error / SW helpers
+
+    private func nfcError(_ msg: String) -> NSError {
+        NSError(domain: "NFCUnlock", code: -1,
+                userInfo: [NSLocalizedDescriptionKey: msg])
+    }
+    private func u16SW(_ d: Data) -> UInt16 {
+        (UInt16(d[d.count-2]) << 8) | UInt16(d[d.count-1])
+    }
+    private func swHex(_ sw: UInt16) -> String { String(format: "%04X", sw) }
 
     // MARK: CRC32 JAMCRC (DESFire / NTAG 424 DNA variant — no final XOR)
 
@@ -922,6 +902,45 @@ if args.contains("--add-user") {
         exit(0)
     } catch {
         print("Key verification: FAILED ✗ — \(error.localizedDescription)")
+        exit(2)
+    }
+
+} else if args.contains("--program-tag") {
+    // Authenticate with the factory all-zeros key, write a new AES-128 key onto
+    // the tag via ChangeKey (INS=0xC4), then register the user automatically.
+    // UID is read from the tag — no need to supply it manually.
+    guard let index = args.firstIndex(of: "--program-tag"), index + 2 < args.count else {
+        print("Usage: nfc_unlockd --program-tag <username> <new_key_hex>")
+        exit(1)
+    }
+    let username  = args[index + 1]
+    let newKeyHex = args[index + 2]
+    guard let newKey = Data.fromHex(newKeyHex), newKey.count == 16 else {
+        print("Error: key must be 32 hex characters (16 bytes).")
+        exit(1)
+    }
+
+    guard pcsc_auth_ctx_open() == 0 else { print("Error: PC/SC context failed."); exit(1) }
+    defer { pcsc_auth_ctx_close() }
+
+    print("Waiting for tag — tap your NTAG 424 DNA tag now...")
+    var readerBuf = [CChar](repeating: 0, count: 512)
+    let waitResult = readerBuf.withUnsafeMutableBufferPointer { buf in
+        pcsc_auth_wait_for_card(buf.baseAddress!, Int32(buf.count))
+    }
+    guard waitResult == 0 else { print("Error: No tag detected."); exit(1) }
+    let readerName = String(cString: readerBuf)
+
+    guard pcsc_auth_open(readerName) == 0 else { print("Error: Could not connect."); exit(1) }
+    defer { pcsc_auth_close() }
+
+    let monitor = NFCMonitor()
+    do {
+        let uid = try monitor.programTag(username: username, newKey: newKey)
+        print("Success: tag UID=\(uid) programmed and user [\(username)] registered.")
+        exit(0)
+    } catch {
+        print("Error: \(error.localizedDescription)")
         exit(2)
     }
 
