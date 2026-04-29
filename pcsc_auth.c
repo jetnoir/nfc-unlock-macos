@@ -1,11 +1,22 @@
 /*
- * pcsc_auth.c — PC/SC bridge for nfc_unlockd
+ * NFC Unlock for macOS — pcsc_auth.c
+ * Copyright (C) 2026 Stuart Thomas <stuart.thomas@mac.com>
+ * Whitby, North Yorkshire, England
  *
- * Uses SCardGetStatusChange for card detection (no CryptoTokenKit),
- * and a persistent SCardHandle across UID read + Phase 1 + Phase 2
- * so the tag preserves its EV2 auth challenge state between APDUs.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Copyright 2026 Stuart Thomas. All rights reserved.
+ * This file is part of NFC Unlock for macOS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Commercial licence: stuart.thomas@mac.com
+ *
+ * The author asserts his moral rights under ss.77 and 80 of the
+ * Copyright, Designs and Patents Act 1988 (CDPA).
+ * Governing law: England and Wales.
  */
 
 #include "pcsc_auth.h"

@@ -1,12 +1,30 @@
 /*
- * pcsc_auth.h — PC/SC bridge for nfc_unlockd
+ * NFC Unlock for macOS — pcsc_auth.h
+ * Copyright (C) 2026 Stuart Thomas <stuart.thomas@mac.com>
+ * Whitby, North Yorkshire, England
  *
- * Provides a pure PC/SC card-detection + APDU pipeline.
- * CryptoTokenKit is NOT used for card detection; we use
- * SCardGetStatusChange so the same reader handle covers
- * UID read, Phase 1, and Phase 2 without dropping events.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Copyright 2026 Stuart Thomas. All rights reserved.
+ * This file is part of NFC Unlock for macOS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Commercial licence: stuart.thomas@mac.com
+ *
+ * The author asserts his moral rights under ss.77 and 80 of the
+ * Copyright, Designs and Patents Act 1988 (CDPA).
+ * Governing law: England and Wales.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * PC/SC bridge — card detection and APDU transport for nfc_unlockd.
+ *
+ * Uses SCardGetStatusChange for card detection (no CryptoTokenKit) and
+ * a persistent SCardHandle across UID read + Phase 1 + Phase 2 so the
+ * tag preserves its EV2 auth challenge state between APDUs.
  */
 #pragma once
 #include <stddef.h>

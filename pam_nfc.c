@@ -1,12 +1,29 @@
-//
-//  pam_nfc.c
-//  Pluggable Authentication Module for secure NFC token verification
-//
-//  Copyright 2026 Stuart Thomas. All rights reserved.
-//  Protected under the Copyright, Designs and Patents Act 1988 (CDPA).
-//  Unauthorised copying, modification, distribution, or use of this
-//  software, via any medium, is strictly prohibited.
-//
+/*
+ * NFC Unlock for macOS — pam_nfc.c
+ * Copyright (C) 2026 Stuart Thomas <stuart.thomas@mac.com>
+ * Whitby, North Yorkshire, England
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of NFC Unlock for macOS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Commercial licence: stuart.thomas@mac.com
+ *
+ * The author asserts his moral rights under ss.77 and 80 of the
+ * Copyright, Designs and Patents Act 1988 (CDPA).
+ * Governing law: England and Wales.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * PAM module for screensaver and login-window unlock via NFC token.
+ * Reads /var/run/nfc_unlock.state (written by nfc_unlockd), checks the
+ * timestamp TTL, validates the username, and grants PAM_SUCCESS once.
+ */
 
 #include <security/pam_modules.h>
 #include <security/pam_appl.h>

@@ -1,0 +1,69 @@
+NFC Unlock for macOS
+Copyright (C) 2026 Stuart Thomas
+
+════════════════════════════════════════════════════════════════
+
+ATTRIBUTION NOTICE
+
+This software was created by Stuart Thomas of Whitby,
+North Yorkshire, England.
+
+In accordance with section 77 of the Copyright, Designs
+and Patents Act 1988, Stuart Thomas asserts his right to
+be identified as the author of this work.
+
+Any redistribution, whether in source or binary form,
+must retain this notice and the author attribution in
+the LICENSE file.
+
+════════════════════════════════════════════════════════════════
+
+THIRD-PARTY NOTICES
+
+This software uses no third-party libraries.
+
+Cryptographic operations use Apple's CommonCrypto framework,
+which is part of macOS and distributed under Apple's operating
+system licence.
+
+PC/SC operations use Apple's native PCSC framework
+(winscard.h), which implements the PC/SC specification
+maintained by the PC/SC Workgroup.
+
+PAM (Pluggable Authentication Modules) integration uses
+Apple's libpam headers distributed with the macOS SDK.
+
+════════════════════════════════════════════════════════════════
+
+STANDARDS REFERENCES
+
+This software implements protocols described in:
+
+- NIST SP 800-38B: Recommendation for Block Cipher Modes of
+  Operation — The CMAC Mode for Authentication
+  (Public domain, US Government work)
+
+- NXP AN12196: NTAG 424 DNA and NTAG 424 DNA TagTamper
+  features and hints (NXP Semiconductors, public
+  application note)
+
+- ISO/IEC 7816-4: Identification cards — Integrated circuit
+  cards — Part 4: Organization, security and commands for
+  interchange
+
+- ISO/IEC 14443: Identification cards — Contactless
+  integrated circuit cards — Proximity cards
+
+Implementation of these published standards does not imply
+endorsement by or affiliation with NIST, NXP Semiconductors,
+ISO, or IEC.
+
+════════════════════════════════════════════════════════════════
+
+CONTACT
+
+Stuart Thomas
+stuart.thomas@mac.com
+https://stuart-thomas.com
+
+Whitby, North Yorkshire, England

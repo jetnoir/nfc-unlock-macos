@@ -1,0 +1,109 @@
+NFC Unlock for macOS
+Copyright (C) 2026 Stuart Thomas. All rights reserved.
+
+════════════════════════════════════════════════════════════════
+PART 1: DUAL-LICENCE GRANT
+════════════════════════════════════════════════════════════════
+
+This software is available under a dual-licence model:
+
+OPTION A — Open-Source Licence (AGPL-3.0-or-later)
+  You may use, copy, modify, and distribute this software under
+  the terms of the GNU Affero General Public License, version 3
+  or (at your option) any later version, as published by the
+  Free Software Foundation.
+
+  A full copy of the GNU Affero General Public License is
+  available at: https://www.gnu.org/licenses/agpl-3.0.html
+
+  In summary: if you deploy this software over a network, you
+  must make the complete corresponding source code available to
+  users of that service.
+
+OPTION B — Commercial Licence
+  If you wish to use this software in a proprietary product or
+  service without the AGPL's source-disclosure requirements,
+  contact the author to obtain a commercial licence.
+
+  Commercial licensing contact: stuart.thomas@mac.com
+
+════════════════════════════════════════════════════════════════
+PART 2: COMMERCIAL LICENCE
+════════════════════════════════════════════════════════════════
+
+A commercial licence grants you a non-exclusive, non-transferable
+right to use this software in proprietary products without the
+source-disclosure obligations of the AGPL, subject to terms
+agreed in writing with the author.
+
+To enquire about commercial licensing, contact:
+  Stuart Thomas <stuart.thomas@mac.com>
+
+════════════════════════════════════════════════════════════════
+PART 3: ENGLISH LAW PROVISIONS
+════════════════════════════════════════════════════════════════
+
+Copyright
+  Copyright (C) 2026 Stuart Thomas. All rights reserved.
+  Stuart Thomas of Whitby, North Yorkshire, England is the sole
+  author and copyright owner of this work.
+
+Moral Rights
+  In accordance with sections 77 and 80 of the Copyright,
+  Designs and Patents Act 1988 (CDPA), Stuart Thomas asserts
+  his right to be identified as the author of this work and
+  his right to object to derogatory treatment of the work.
+  These rights are asserted in all jurisdictions to the fullest
+  extent permitted by applicable law.
+
+Database Rights
+  To the extent that the configuration schemas, file formats,
+  and protocol implementations embodied in this software
+  constitute a database, Stuart Thomas asserts all database
+  rights afforded under the Database Directive 96/9/EC and
+  any successor legislation.
+
+Governing Law
+  This licence and any dispute arising from it shall be
+  governed by the laws of England and Wales. The parties
+  irrevocably submit to the exclusive jurisdiction of the
+  courts of England and Wales.
+
+════════════════════════════════════════════════════════════════
+PART 4: GENERAL PROVISIONS
+════════════════════════════════════════════════════════════════
+
+Severability
+  If any provision of this licence is held unenforceable, that
+  provision shall be modified to the minimum extent necessary to
+  make it enforceable, and the remaining provisions shall
+  continue in full force.
+
+No Third-Party Enforcement
+  Nothing in this licence creates any rights enforceable by
+  third parties under the Contracts (Rights of Third Parties)
+  Act 1999.
+
+No Additional Warranty
+  The software is provided "as is", without warranty of any
+  kind, express or implied, including but not limited to the
+  warranties of merchantability, fitness for a particular
+  purpose, and non-infringement.
+
+Entire Agreement
+  The chosen licence option (AGPL or commercial agreement)
+  constitutes the entire agreement between the parties with
+  respect to the subject matter and supersedes all prior
+  representations, agreements, and understandings.
+
+════════════════════════════════════════════════════════════════
+DECLARATION OF SOLE AUTHORSHIP
+════════════════════════════════════════════════════════════════
+
+I, Stuart Thomas of Whitby, North Yorkshire, England, declare
+that I am the sole author of all original source code in this
+repository and that no third-party code requiring separate
+attribution or licence terms has been incorporated, except as
+noted in the NOTICE file.
+
+Date of first publication: 2026.

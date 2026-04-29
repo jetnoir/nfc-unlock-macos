@@ -1,17 +1,34 @@
 //
-//  nfc_unlockd.swift
-//  Secure background service for unlocking macOS with NTAG 424 DNA
+// NFC Unlock for macOS — nfc_unlockd
+// Copyright (C) 2026 Stuart Thomas <stuart.thomas@mac.com>
+// Whitby, North Yorkshire, England
 //
-//  Card detection and all APDUs go via raw PC/SC (SCardGetStatusChange /
-//  SCardTransmit).  CryptoTokenKit is NOT used for the auth path —
-//  it caused silent card-event drops that made the daemon appear dead.
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
-//  C bridge: pcsc_auth_ctx_open / pcsc_auth_wait_for_card /
-//            pcsc_auth_open / pcsc_auth_send / pcsc_auth_close /
-//            pcsc_auth_ctx_close  — declared via -import-objc-header pcsc_auth.h
+// This file is part of NFC Unlock for macOS.
 //
-//  Copyright 2026 Stuart Thomas. All rights reserved.
-//  Protected under the Copyright, Designs and Patents Act 1988 (CDPA).
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published
+// by the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Commercial licence: stuart.thomas@mac.com
+//
+// The author asserts his moral rights under ss.77 and 80 of the
+// Copyright, Designs and Patents Act 1988 (CDPA).
+// Governing law: England and Wales.
+//
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// nfc_unlockd — background daemon for NFC-based macOS screensaver/login unlock.
+//
+// Card detection and all APDUs use raw PC/SC (SCardGetStatusChange /
+// SCardTransmit). CryptoTokenKit is NOT used for the auth path — it caused
+// silent card-event drops that made the daemon appear dead.
+//
+// C bridge: pcsc_auth_ctx_open / pcsc_auth_wait_for_card /
+//           pcsc_auth_open / pcsc_auth_send / pcsc_auth_close /
+//           pcsc_auth_ctx_close  — declared via -import-objc-header pcsc_auth.h
 //
 
 import Foundation
@@ -815,6 +832,49 @@ if args.contains("--add-user") {
     print("     sudo nfc_unlockd --add-user <username> <uid_hex> \(hex)")
     print("")
     print("Keep this key safe — it cannot be recovered once the window closes.")
+    exit(0)
+
+} else if args.contains("--help") || args.contains("-h") {
+    print("""
+    NFC Unlock for macOS — nfc_unlockd
+    Copyright (C) 2026 Stuart Thomas. AGPL-3.0-or-later.
+
+    Secure background daemon that authenticates NXP NTAG 424 DNA tags via
+    EV2 mutual authentication (AES-128) and writes a short-lived token that
+    the pam_nfc.so PAM module consumes to unlock the screensaver or login window.
+
+    USAGE
+      nfc_unlockd                          Run the daemon (called by launchd)
+      nfc_unlockd --status                 Show reader list and registered users
+      nfc_unlockd --add-user <user> <uid> <key_hex>
+                                           Register a new NFC tag for a macOS user
+      nfc_unlockd --remove-user <user>     Remove a user's tag registration
+      nfc_unlockd --suspend-user <user>    Temporarily disable a user's tag
+      nfc_unlockd --activate-user <user>   Re-enable a suspended tag
+      nfc_unlockd --verify-tag <user>      Dry-run EV2 auth (no token written)
+      nfc_unlockd --generate-key           Print a random AES-128 key as 32 hex chars
+      nfc_unlockd --help                   Show this help
+
+    ARGUMENTS
+      <user>      macOS short username (e.g. stuart)
+      <uid>       Tag UID as hex string (e.g. 046F30BA1E1E90)
+      <key_hex>   AES-128 key as 32 hex characters (e.g. 00000000000000000000000000000000)
+
+    FILES
+      /etc/nfc_users.json                  User → UID mapping and status
+      /etc/nfc_keys/<user>.key             AES-128 key, root-owned, mode 0600
+      /var/run/nfc_unlock.state            Short-lived auth token (5-second TTL)
+      /var/log/nfc_unlockd.out.log         Daemon log
+      /Library/LaunchDaemons/com.antigravity.nfc_unlock.plist
+                                           launchd plist (loaded at boot)
+
+    MANAGED BY
+      Use the NFC Unlock Manager menu-bar app for a graphical interface.
+
+    MORE INFORMATION
+      https://github.com/jetnoir/nfc-unlock-macos
+      Commercial licensing: stuart.thomas@mac.com
+    """)
     exit(0)
 
 } else if args.contains("--status") {
