@@ -598,6 +598,24 @@ if args.contains("--add-user") {
         print("Connected Readers: \(names.count)")
         for name in names {
             print(" - \(name)")
+            let semaphore = DispatchSemaphore(value: 0)
+            manager.getSlot(withName: name) { slot in
+                guard let slot = slot, slot.state == .validCard, let card = slot.makeSmartCard() else {
+                    semaphore.signal()
+                    return
+                }
+                card.beginSession { success, _ in
+                    if success {
+                        card.cla = 0xFF
+                        if let (sw, uidData) = try? card.send(ins: 0xCA, p1: 0x00, p2: 0x00, data: nil, le: 0x00), sw == 0x9000 {
+                            print("   [Active Tag UID: \(uidData.hex())]")
+                        }
+                        card.endSession()
+                    }
+                    semaphore.signal()
+                }
+            }
+            _ = semaphore.wait(timeout: .now() + 1.0)
         }
     }
     print("Registered Users: \(UserManager.shared.users.count)")

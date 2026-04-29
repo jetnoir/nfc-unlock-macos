@@ -15,4 +15,25 @@ The security loop runs across two isolated system contexts:
 - **Daemon Controls**:
   - Load: `sudo launchctl load -w /Library/LaunchDaemons/com.antigravity.nfc_unlock.plist`
   - Unload: `sudo launchctl unload -w /Library/LaunchDaemons/com.antigravity.nfc_unlock.plist`
-- **Cleanup protocols**: Remove `/var/run/nfc_unlock.state` to revoke rogue authentications.
+
+## Troubleshooting
+
+- **Card Not Detected**:
+  Run `./nfc_unlockd --status` to verify hardware integration boundaries. Ensure the `com.apple.security.smartcard` entitlements have signed constraints.
+- **Challenge Authentication Failures**:
+  Verify AES configurations via local CLI parameters.
+
+## Emergency Backout Instructions
+
+Should authentication states corrupt, execute removal commands:
+
+1. Strip PAM integrations inside `/etc/pam.d/screensaver` by deleting:
+   `auth       sufficient     /usr/local/lib/pam/pam_nfc.so`
+2. Clean execution paths:
+   ```bash
+   sudo launchctl unload -w /Library/LaunchDaemons/com.antigravity.nfc_unlock.plist
+   sudo rm /Library/LaunchDaemons/com.antigravity.nfc_unlock.plist
+   sudo rm /usr/local/bin/nfc_unlockd
+   sudo rm /usr/local/lib/pam/pam_nfc.so
+   sudo rm /etc/nfc_users.json
+   ```
