@@ -87,17 +87,21 @@ class DaemonModel: ObservableObject {
     // MARK: Log tail
 
     private func startLogTail() {
-        guard let fh = FileHandle(forReadingAtPath: logPath) else { return }
+        // Log file may not exist yet if the daemon hasn't run; retry is handled by the poll timer.
+        guard FileManager.default.fileExists(atPath: logPath),
+              let fh = FileHandle(forReadingAtPath: logPath) else { return }
         fh.seekToEndOfFile()
         logHandle = fh
 
+        // Run on a background queue; hop back to MainActor before mutating @Published state.
         NotificationCenter.default.addObserver(
             forName: .NSFileHandleDataAvailable,
-            object: fh, queue: .main
+            object: fh, queue: .none
         ) { [weak self] _ in
             let d = fh.availableData
-            if let s = String(data: d, encoding: .utf8), !s.isEmpty {
-                self?.appendLog(s)
+            let s = String(data: d, encoding: .utf8) ?? ""
+            if !s.isEmpty {
+                DispatchQueue.main.async { self?.appendLog(s) }
             }
             fh.waitForDataInBackgroundAndNotify()
         }

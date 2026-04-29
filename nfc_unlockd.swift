@@ -561,8 +561,6 @@ class NFCMonitor {
             recordFailure(uid: uid)
             return
         }
-        print("Phase 1 response (\(phase1Raw.count) bytes): \(phase1Raw.hex())")
-
         guard phase1Raw.count >= 18 else {
             print("ERROR: Phase 1 response too short (\(phase1Raw.count) bytes, need ≥18).")
             recordFailure(uid: uid)
@@ -576,7 +574,7 @@ class NFCMonitor {
         }
         let encRndB = phase1Raw.subdata(in: 0..<16)
         let rndB    = AESCrypto.decrypt(key: key, data: encRndB, mode: .cbc(iv: ivZero))
-        print("Phase 1 OK. encRndB=\(encRndB.hex()) rndB=\(rndB.hex())")
+        print("NFCUnlockDaemon: Phase 1 OK.")
 
         // ── Phase 2: send AES-CBC-encrypt(key, RndA || RndB') ────────────────
         var rndA = Data(count: 16)
@@ -585,7 +583,6 @@ class NFCMonitor {
         var phase2Plain = rndA
         phase2Plain.append(rndB.rotatedLeftByOne())
         let phase2Enc = AESCrypto.encrypt(key: key, data: phase2Plain, mode: .cbc(iv: ivZero))
-        print("Phase 2 send: rndA=\(rndA.hex()) enc=\(phase2Enc.hex())")
 
         // APDU: 90 AF 00 00 20 [32 bytes] 00
         var phase2APDU: [UInt8] = [0x90, 0xAF, 0x00, 0x00, 0x20]
@@ -597,8 +594,6 @@ class NFCMonitor {
             recordFailure(uid: uid)
             return
         }
-        print("Phase 2 response (\(phase2Raw.count) bytes): \(phase2Raw.hex())")
-
         guard phase2Raw.count >= 34 else {
             print("ERROR: Phase 2 response too short (\(phase2Raw.count) bytes, need ≥34).")
             recordFailure(uid: uid)
@@ -628,8 +623,6 @@ class NFCMonitor {
 
         let sesAuthENCKey = AESCMAC.cmac(key: key, message: svENC)
         let sesAuthMACKey = AESCMAC.cmac(key: key, message: svMAC)
-        print("SesAuthENCKey=\(sesAuthENCKey.hex())")
-        print("SesAuthMACKey=\(sesAuthMACKey.hex())")
 
         // ── Verify RndA' ──────────────────────────────────────────────────────
         // Decrypt the 32-byte block with SesAuthENCKey, IV=0.
