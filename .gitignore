@@ -1,0 +1,14 @@
+# Xcode
+*.xcuserstate
+xcuserdata/
+*.xcworkspace/xcuserdata/
+NFCUnlockManager/NFCUnlockManager.xcodeproj/project.xcworkspace/
+NFCUnlockManager/NFCUnlockManager.xcodeproj/xcuserdata/
+DerivedData/
+
+# Build artefacts
+*.o
+*.dSYM/
+
+# macOS
+.DS_Store
